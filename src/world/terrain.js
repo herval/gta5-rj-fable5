@@ -1,0 +1,145 @@
+// terrain.js — analytic Rio terrain: beach shoreline, granite hills, height/water queries,
+// and the single vertex-colored terrain mesh (city ground + Copacabana sand + forested morros).
+import * as THREE from 'three';
+import { makeGroundDetailTexture } from './textures.js';
+
+export const WORLD = 1100; // world spans [-WORLD, WORLD]
+export const CITY_H = 2.4; // flat city plateau height
+
+// Eastern shoreline: gently curving Copacabana arc. x > shorelineX(z) heads into the Atlantic.
+export function shorelineX(z) {
+  return 704 + 26 * Math.sin(z * 0.0028) + 14 * Math.sin(z * 0.0011 + 2.0);
+}
+
+// The morros of Rio — gaussian granite. {x,z,h,s, rock?} rock = bare granite look (Sugarloaf).
+export const HILLS = [
+  { x: -820, z: -80, h: 205, s: 130, rock: 0.2, name: 'corcovado' },
+  { x: -700, z: 140, h: 45, s: 150, rock: 0.1 },
+  { x: -1090, z: 820, h: 140, s: 200, rock: 0.15 },
+  { x: -620, z: 560, h: 72, s: 150, rock: 0.0, name: 'favela' },
+  { x: 740, z: -680, h: 95, s: 55, rock: 0.75, name: 'urca' },
+  { x: 880, z: -810, h: 200, s: 70, rock: 0.9, name: 'paoDeAcucar' },
+  { x: -520, z: -1040, h: 70, s: 150, rock: 0.1 },
+  { x: 640, z: 980, h: 42, s: 90, rock: 0.6, name: 'arpoador' },
+  { x: -1020, z: -520, h: 130, s: 200, rock: 0.2 },
+];
+
+const EDGE = Math.exp(-4.5); // gaussian value at the 3σ cutoff
+export function hillHeight(x, z) {
+  let h = 0;
+  for (let i = 0; i < HILLS.length; i++) {
+    const H = HILLS[i];
+    const dx = x - H.x, dz = z - H.z;
+    const d2 = dx * dx + dz * dz;
+    const s2 = H.s * H.s;
+    if (d2 > 9 * s2) continue;
+    // shifted so the contribution reaches exactly 0 at 3σ — no cliffs at the cutoff
+    h += H.h * (Math.exp(-d2 / (2 * s2)) - EDGE);
+  }
+  return h;
+}
+
+// Master ground height: city plateau -> beach slope -> ocean floor, plus hills.
+export function groundHeight(x, z) {
+  const shore = shorelineX(z);
+  let h;
+  if (x < shore - 64) {
+    h = CITY_H;
+  } else if (x < shore) {
+    const t = (x - (shore - 64)) / 64;
+    h = CITY_H * (1 - t * t * (3 - 2 * t)); // smoothstep down to 0 at waterline
+  } else {
+    const t = Math.min(1, (x - shore) / 130);
+    h = -9.5 * t * (2 - t); // ease down to -9.5 ocean floor
+  }
+  return h + hillHeight(x, z);
+}
+
+export function isWaterAt(x, z) {
+  return groundHeight(x, z) < -0.45;
+}
+
+// Coastal avenue centerline hugs the shore at a fixed setback.
+export function coastalX(z) { return shorelineX(z) - 88; }
+
+// deterministic pseudo-random (so the city is identical every load)
+let _seed = 1337;
+export function rand() {
+  _seed = (_seed * 16807) % 2147483647;
+  return (_seed - 1) / 2147483646;
+}
+export function randRange(a, b) { return a + rand() * (b - a); }
+export function reseed(n) { _seed = n; }
+
+// ---------------------------------------------------------------------------
+// Terrain mesh: one draw call, vertex colors paint sand / city ground / jungle / granite.
+export function buildTerrainMesh() {
+  const SEG = 256;
+  const geo = new THREE.PlaneGeometry(WORLD * 2, WORLD * 2, SEG, SEG);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  const count = pos.count;
+  const colors = new Float32Array(count * 3);
+
+  const cSand = new THREE.Color(0xe8d5a3);
+  const cSandWet = new THREE.Color(0xcdb98a);
+  const cCity = new THREE.Color(0xb9b0a2);
+  const cGrass = new THREE.Color(0x4e8f3c);
+  const cJungle = new THREE.Color(0x2f6b2e);
+  const cRock = new THREE.Color(0x8d8779);
+  const cSea = new THREE.Color(0x9a9c7e);
+  const tmp = new THREE.Color();
+
+  for (let i = 0; i < count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    const y = groundHeight(x, z);
+    pos.setY(i, y);
+
+    // slope estimate
+    const e = 4;
+    const dyx = groundHeight(x + e, z) - groundHeight(x - e, z);
+    const dyz = groundHeight(x, z + e) - groundHeight(x, z - e);
+    const slope = Math.sqrt(dyx * dyx + dyz * dyz) / (2 * e);
+
+    const shore = shorelineX(z);
+    const hill = y - (x < shore - 64 ? CITY_H : 0);
+
+    if (y < 0.2 && x > shore - 70) {
+      // underwater / wet sand near the waterline
+      tmp.copy(cSandWet).lerp(cSea, THREE.MathUtils.clamp(-y / 6, 0, 1));
+    } else if (x > shore - 70 && hill < 6) {
+      tmp.copy(cSand); // Copacabana sand strip
+    } else if (hill > 4 || slope > 0.16) {
+      // morro: jungle green, granite where steep, rockier on rock-flagged hills
+      let rockiness = THREE.MathUtils.clamp((slope - 0.3) * 3.0, 0, 1);
+      for (let k = 0; k < HILLS.length; k++) {
+        const H = HILLS[k];
+        if (!H.rock) continue;
+        const dx = x - H.x, dz = z - H.z;
+        const w = Math.exp(-(dx * dx + dz * dz) / (2 * H.s * H.s * 1.4));
+        rockiness = Math.max(rockiness, H.rock * w * THREE.MathUtils.clamp(slope * 4, 0.3, 1));
+      }
+      const g = THREE.MathUtils.clamp(hill / 90, 0, 1);
+      tmp.copy(cGrass).lerp(cJungle, g).lerp(cRock, rockiness);
+    } else {
+      // flat city ground with a faint warm variation
+      const n = Math.sin(x * 0.05) * Math.sin(z * 0.043);
+      tmp.copy(cCity).offsetHSL(0, 0.015 * n, 0.02 * n);
+      // soften into grass at the city fringe / park strips
+      const fringe = THREE.MathUtils.clamp((hill - 1.5) / 3, 0, 1);
+      tmp.lerp(cGrass, fringe * 0.8);
+    }
+    colors[i * 3] = tmp.r; colors[i * 3 + 1] = tmp.g; colors[i * 3 + 2] = tmp.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+
+  const detail = makeGroundDetailTexture();
+  detail.wrapS = detail.wrapT = THREE.RepeatWrapping;
+  detail.repeat.set(160, 160);
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: detail });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  mesh.name = 'terrain';
+  return mesh;
+}

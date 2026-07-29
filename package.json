@@ -1,0 +1,9 @@
+{
+  "name": "carioca",
+  "version": "0.1.0",
+  "description": "CARIOCA — open-world Rio de Janeiro game (Three.js, fully procedural)",
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 8777"
+  }
+}
