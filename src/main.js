@@ -138,7 +138,14 @@ function tick() {
     }
   }
 
-  renderer.render(game.scene, game.camera);
+  if (game.fx && typeof game.fx.render === 'function') {
+    try { game.fx.render(dt); } catch (err) {
+      if (!errLogged.has('fx-render')) { errLogged.add('fx-render'); console.error('[CARIOCA] fx.render threw, falling back:', err); }
+      renderer.render(game.scene, game.camera);
+    }
+  } else {
+    renderer.render(game.scene, game.camera);
+  }
   game.input.endFrame();
 }
 tick();

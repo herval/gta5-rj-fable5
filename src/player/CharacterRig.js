@@ -1,6 +1,10 @@
-// CharacterRig — procedural articulated carioca beach dude.
-// Bright shorts, canary regata, havaianas, sunglasses, gold chain.
-// All animation is code-driven pose targets + critically-damped easing,
+// CharacterRig — procedural articulated carioca beach dude, diorama edition.
+// Canary regata, patterned swim shorts, havaianas, sunglasses, gold chain.
+// The whole body is ONE skinned mesh (procedural canvas atlas + roughness map
+// + warm baked vertex AO), bling (gold + sunglasses) is a second skinned mesh,
+// the pistol a third rigid mesh — 3 draw calls, ~6.5k triangles.
+// Joints are THREE.Bone objects at the exact pivots the animation was tuned
+// for; all animation is code-driven pose targets + critically-damped easing,
 // so every transition (idle→run→jump→swim→death) blends without pops.
 import * as THREE from 'three';
 
@@ -14,6 +18,626 @@ const wrapPI = (a) => {
 
 const HIP_Y = 0.86;
 
+// ---------------------------------------------------------------- skeleton IDs
+const B = {
+  pelvis: 0, spine: 1, head: 2,
+  upperL: 3, foreL: 4, handL: 5,
+  upperR: 6, foreR: 7, handR: 8,
+  thighL: 9, shinL: 10, footL: 11,
+  thighR: 12, shinR: 13, footR: 14,
+};
+
+// ---------------------------------------------------------------- atlas layout
+const ATLAS = 256;
+const R_TORSO = { x: 128, y: 0, w: 128, h: 128 };
+const R_HEAD = { x: 0, y: 128, w: 128, h: 128 };
+const R_SHORTS = { x: 128, y: 128, w: 64, h: 64 };
+const CELLS = {
+  skin: { x: 192, y: 128, w: 32, h: 32 },
+  skin2: { x: 224, y: 128, w: 32, h: 32 },
+  hair: { x: 192, y: 160, w: 32, h: 32 },
+  sole: { x: 224, y: 160, w: 32, h: 32 },
+  strap: { x: 192, y: 192, w: 32, h: 32 },
+  band: { x: 224, y: 192, w: 32, h: 32 },
+};
+
+// ------------------------------------------------------------- shape profiles
+// [y, radialScale] stops, cosine-interpolated. y in the part's local frame.
+const TORSO_PROFILE = [[-0.315, 0.92], [-0.16, 0.85], [0.0, 0.98], [0.16, 1.06], [0.24, 0.95], [0.315, 0.62]];
+const UPPER_ARM_PROFILE = [[-0.16, 0.76], [0, 0.9], [0.16, 1.0]];
+const FOREARM_PROFILE = [[-0.147, 0.68], [-0.04, 0.8], [0.06, 1.0], [0.147, 0.94]];
+const THIGH_PROFILE = [[-0.209, 0.8], [0, 0.95], [0.209, 1.0]];
+const SHIN_PROFILE = [[-0.19, 0.55], [-0.06, 0.66], [0.06, 1.08], [0.19, 0.92]];
+
+// AO occluder spheres in rest space: [x, y, z, radius, strength]
+const BODY_OCC = [
+  [0, 1.47, 0.01, 0.10, 0.55],                                  // under chin / collar
+  [0.20, 1.315, 0, 0.09, 0.5], [-0.20, 1.315, 0, 0.09, 0.5],    // armpits
+  [0, 0.71, 0, 0.11, 0.5],                                      // crotch
+  [0.093, 0.615, 0, 0.08, 0.35], [-0.093, 0.615, 0, 0.08, 0.35],// under shorts cuffs
+  [0.093, 0.44, -0.05, 0.07, 0.4], [-0.093, 0.44, -0.05, 0.07, 0.4], // knee backs
+  [0.225, 1.06, 0.03, 0.05, 0.3], [-0.225, 1.06, 0.03, 0.05, 0.3],   // elbow pits
+  [0, 1.64, -0.02, 0.11, 0.22],                                 // skull under hair
+];
+const GUN_OCC = [
+  [0, -0.01, -0.022, 0.045, 0.45],  // slide/grip junction
+  [0, -0.04, -0.018, 0.03, 0.3],    // trigger guard pocket
+];
+
+// ---------------------------------------------------------- geometry helpers
+function profileAt(stops, y) {
+  if (y <= stops[0][0]) return stops[0][1];
+  for (let i = 1; i < stops.length; i++) {
+    if (y <= stops[i][0]) {
+      const t = (y - stops[i - 1][0]) / (stops[i][0] - stops[i - 1][0]);
+      const u = 0.5 - 0.5 * Math.cos(t * PI);
+      return stops[i - 1][1] + (stops[i][1] - stops[i - 1][1]) * u;
+    }
+  }
+  return stops[stops.length - 1][1];
+}
+
+// average normals of coincident vertices (kills UV-seam + pole shading splits)
+function weldNormals(geo) {
+  const p = geo.attributes.position;
+  const n = geo.attributes.normal;
+  const map = new Map();
+  for (let i = 0; i < p.count; i++) {
+    const key = (Math.round(p.getX(i) * 1e4)) + ',' + (Math.round(p.getY(i) * 1e4)) + ',' + (Math.round(p.getZ(i) * 1e4));
+    let e = map.get(key);
+    if (!e) { e = { x: 0, y: 0, z: 0, ids: [] }; map.set(key, e); }
+    e.x += n.getX(i); e.y += n.getY(i); e.z += n.getZ(i);
+    e.ids.push(i);
+  }
+  for (const e of map.values()) {
+    const l = Math.hypot(e.x, e.y, e.z) || 1;
+    for (let k = 0; k < e.ids.length; k++) n.setXYZ(e.ids[k], e.x / l, e.y / l, e.z / l);
+  }
+  return geo;
+}
+
+// radial scale as a function of local y, then smooth normals
+function taperY(geo, stops) {
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const s = profileAt(stops, p.getY(i));
+    p.setX(i, p.getX(i) * s);
+    p.setZ(i, p.getZ(i) * s);
+  }
+  geo.computeVertexNormals();
+  return weldNormals(geo);
+}
+
+// capsule WITH mid-body rings so taper profiles actually shape the shaft
+// (THREE.CapsuleGeometry has none). Lathe u=0 faces +Z.
+function capsuleGeo(r, len, radial, capRings = 3, midRings = 4) {
+  const pts = [];
+  const h = len / 2;
+  for (let i = 0; i <= capRings; i++) {
+    const a = -PI / 2 + (i / capRings) * (PI / 2);
+    pts.push(new THREE.Vector2(r * Math.cos(a), -h + r * Math.sin(a)));
+  }
+  for (let i = 1; i < midRings; i++) {
+    pts.push(new THREE.Vector2(r, -h + (i / midRings) * len));
+  }
+  for (let i = 0; i <= capRings; i++) {
+    const a = (i / capRings) * (PI / 2);
+    pts.push(new THREE.Vector2(r * Math.cos(a), h + r * Math.sin(a)));
+  }
+  const geo = new THREE.LatheGeometry(pts, radial);
+  geo.computeVertexNormals();
+  return weldNormals(geo);
+}
+
+// hand-rolled rounded box: subdivided box vertices pulled onto an inner
+// rounded shell — smooth corner normals, crisp faces, no external helper
+function roundedBox(w, h, d, r, seg = 2) {
+  const g = new THREE.BoxGeometry(w, h, d, seg, seg, seg);
+  const p = g.attributes.position;
+  const n = g.attributes.normal;
+  const hw = Math.max(1e-5, w / 2 - r);
+  const hh = Math.max(1e-5, h / 2 - r);
+  const hd = Math.max(1e-5, d / 2 - r);
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const ix = clamp(x, -hw, hw), iy = clamp(y, -hh, hh), iz = clamp(z, -hd, hd);
+    let dx = x - ix, dy = y - iy, dz = z - iz;
+    const l = Math.hypot(dx, dy, dz);
+    if (l > 1e-9) { dx /= l; dy /= l; dz /= l; }
+    p.setXYZ(i, ix + dx * r, iy + dy * r, iz + dz * r);
+    n.setXYZ(i, dx, dy, dz);
+  }
+  return g;
+}
+
+// deterministic curl bumps along the normal
+function displaceNoise(geo, amp, freq) {
+  const p = geo.attributes.position;
+  const n = geo.attributes.normal;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const h = Math.sin(x * freq) * Math.sin(y * freq * 1.7 + 1.3) * Math.sin(z * freq * 2.3 + 2.1);
+    const d = h * amp;
+    p.setXYZ(i, x + n.getX(i) * d, y + n.getY(i) * d, z + n.getZ(i) * d);
+  }
+  geo.computeVertexNormals();
+  return weldNormals(geo);
+}
+
+function mulberry32(seed) {
+  return function () {
+    seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ------------------------------------------------------------- UV projectors
+function regionUV(rect, u, v, out) {
+  out[0] = (rect.x + clamp(u, 0, 1) * rect.w) / ATLAS;
+  out[1] = 1 - (rect.y + (1 - clamp(v, 0, 1)) * rect.h) / ATLAS;
+}
+function pointUV(rect) {
+  const u = (rect.x + rect.w / 2) / ATLAS;
+  const v = 1 - (rect.y + rect.h / 2) / ATLAS;
+  return (x, y, z, nu, nv, out) => { out[0] = u; out[1] = v; };
+}
+// cylindrical: native lathe/sphere u (seam rotated to the back), v from rest y
+function cylUV(rect, y0, y1) {
+  return (x, y, z, nu, nv, out) => regionUV(rect, 0.004 + nu * 0.992, (y - y0) / (y1 - y0), out);
+}
+
+// ----------------------------------------------------------- merge machinery
+class PartsMerge {
+  constructor(skinned) { this.skinned = skinned; this.parts = []; }
+  add(geo, boneIndex, uvFn, color) { this.parts.push({ geo, boneIndex, uvFn, color }); }
+  build() {
+    let vc = 0, ic = 0;
+    for (const p of this.parts) { vc += p.geo.attributes.position.count; ic += p.geo.index.count; }
+    const pos = new Float32Array(vc * 3);
+    const nor = new Float32Array(vc * 3);
+    const uv = new Float32Array(vc * 2);
+    const col = new Float32Array(vc * 3);
+    const si = this.skinned ? new Uint16Array(vc * 4) : null;
+    const sw = this.skinned ? new Float32Array(vc * 4) : null;
+    const idx = new Uint32Array(ic);
+    let vo = 0, io = 0;
+    const out = [0, 0];
+    for (const p of this.parts) {
+      const gp = p.geo.attributes.position;
+      const gn = p.geo.attributes.normal;
+      const gu = p.geo.attributes.uv;
+      const gi = p.geo.index;
+      for (let i = 0; i < gp.count; i++) {
+        const j = vo + i;
+        const x = gp.getX(i), y = gp.getY(i), z = gp.getZ(i);
+        pos[j * 3] = x; pos[j * 3 + 1] = y; pos[j * 3 + 2] = z;
+        nor[j * 3] = gn.getX(i); nor[j * 3 + 1] = gn.getY(i); nor[j * 3 + 2] = gn.getZ(i);
+        p.uvFn(x, y, z, gu ? gu.getX(i) : 0, gu ? gu.getY(i) : 0, out);
+        uv[j * 2] = out[0]; uv[j * 2 + 1] = out[1];
+        col[j * 3] = p.color[0]; col[j * 3 + 1] = p.color[1]; col[j * 3 + 2] = p.color[2];
+        if (si) { si[j * 4] = p.boneIndex; sw[j * 4] = 1; }
+      }
+      for (let i = 0; i < gi.count; i++) idx[io + i] = gi.getX(i) + vo;
+      vo += gp.count; io += gi.count;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    if (si) {
+      g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
+      g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+    }
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    return g;
+  }
+}
+
+// warm-tinted baked AO into the vertex-color multiplier
+function bakeAO(geo, occluders, groundContact) {
+  const p = geo.attributes.position;
+  const n = geo.attributes.normal;
+  const c = geo.attributes.color;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    let ao = 1;
+    for (let k = 0; k < occluders.length; k++) {
+      const o = occluders[k];
+      const dx = x - o[0], dy = y - o[1], dz = z - o[2];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < o[3] * o[3]) {
+        const t = 1 - Math.sqrt(d2) / o[3];
+        ao *= 1 - o[4] * t * t;
+      }
+    }
+    // gentle sky term: up-facing brighter, down-facing dimmer
+    ao *= 0.93 + 0.07 * (n.getY(i) * 0.5 + 0.5);
+    if (groundContact && y < 0.12) ao *= 0.78 + 0.22 * (Math.max(0, y) / 0.12);
+    ao = clamp(ao, 0.42, 1);
+    c.setXYZ(i, c.getX(i) * ao, c.getY(i) * ao * 0.985, c.getZ(i) * ao * 0.955);
+  }
+  return geo;
+}
+
+// ------------------------------------------------------------- atlas painter
+function buildAtlas() {
+  if (typeof document === 'undefined') return null;
+  try {
+    const mapTex = new THREE.CanvasTexture(paintAtlas(false));
+    mapTex.colorSpace = THREE.SRGBColorSpace;
+    const roughTex = new THREE.CanvasTexture(paintAtlas(true));
+    return { map: mapTex, rough: roughTex };
+  } catch (e) {
+    console.error('[rig] atlas paint failed:', e);
+    return null;
+  }
+}
+
+function paintAtlas(rough) {
+  const c = document.createElement('canvas');
+  c.width = c.height = ATLAS;
+  const ctx = c.getContext('2d');
+  const g = (v) => 'rgb(' + v + ',' + v + ',' + v + ')';
+  const P = rough
+    ? { base: g(235), skin: g(158), stripe: g(235), hair: g(212), headSkin: g(155), shorts: g(222), wave: null, flower: g(200), flowerC: g(200), sole: g(190), strap: g(135), band: g(235), stubble: null, mouth: null, skinCell: g(158), skin2Cell: g(158) }
+    : { base: '#ffd23f', skin: '#d99f6d', stripe: '#faf3e0', hair: '#221712', headSkin: '#dda574', shorts: '#1567d2', wave: 'rgba(220,245,255,0.5)', flower: '#ff7a55', flowerC: '#ffe9d2', sole: '#efe9db', strap: '#e03a2e', band: '#14337a', stubble: 'rgba(66,40,28,0.30)', mouth: '#8a5340', skinCell: '#d99f6d', skin2Cell: '#c8895a' };
+
+  ctx.fillStyle = P.base;
+  ctx.fillRect(0, 0, ATLAS, ATLAS);
+
+  // ---- torso (cylindrical wrap: u0 back seam, 0.5 front, top row = shoulders)
+  const T = R_TORSO;
+  ctx.save();
+  ctx.translate(T.x, T.y);
+  ctx.fillStyle = P.base;
+  ctx.fillRect(0, 0, T.w, T.h);
+  if (!rough) {
+    const lg = ctx.createLinearGradient(0, 0, 0, T.h);
+    lg.addColorStop(0, 'rgba(255,255,255,0.16)');
+    lg.addColorStop(0.55, 'rgba(255,255,255,0)');
+    lg.addColorStop(1, 'rgba(150,90,20,0.12)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(0, 0, T.w, T.h);
+    ctx.fillStyle = 'rgba(255,255,255,0.05)';
+    for (let y = 2; y < T.h; y += 4) ctx.fillRect(0, y, T.w, 1);
+  }
+  ctx.fillStyle = P.stripe;                       // athletic side stripes
+  ctx.fillRect(T.w * 0.225, T.h * 0.18, T.w * 0.032, T.h * 0.82);
+  ctx.fillRect(T.w * 0.743, T.h * 0.18, T.w * 0.032, T.h * 0.82);
+  ctx.fillStyle = P.skin;                         // regata arm + neck openings
+  ctx.beginPath(); ctx.ellipse(T.w * 0.25, 0, T.w * 0.105, T.h * 0.21, 0, 0, PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(T.w * 0.75, 0, T.w * 0.105, T.h * 0.21, 0, 0, PI * 2); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(T.w * 0.40, 0); ctx.lineTo(T.w * 0.60, 0); ctx.lineTo(T.w * 0.50, T.h * 0.38);
+  ctx.closePath(); ctx.fill();
+  ctx.fillRect(0, 0, T.w * 0.05, T.h * 0.07);     // back scoop (split at seam)
+  ctx.fillRect(T.w * 0.95, 0, T.w * 0.05, T.h * 0.07);
+  if (!rough) {
+    ctx.fillStyle = 'rgba(90,50,10,0.16)';        // hem shade
+    ctx.fillRect(0, T.h * 0.95, T.w, T.h * 0.05);
+  }
+  ctx.restore();
+
+  // ---- head (cylindrical wrap, top row = crown)
+  const H = R_HEAD;
+  ctx.save();
+  ctx.translate(H.x, H.y);
+  ctx.fillStyle = P.headSkin;
+  ctx.fillRect(0, 0, H.w, H.h);
+  if (!rough) {
+    ctx.fillStyle = 'rgba(255,240,220,0.12)';     // forehead sheen
+    ctx.fillRect(0, H.h * 0.16, H.w, H.h * 0.22);
+  }
+  ctx.fillStyle = P.hair;                         // under-cap crown + nape
+  ctx.fillRect(0, 0, H.w, H.h * 0.15);
+  ctx.fillRect(0, 0, H.w * 0.10, H.h * 0.52);
+  ctx.fillRect(H.w * 0.90, 0, H.w * 0.10, H.h * 0.52);
+  ctx.fillRect(H.w * 0.215, 0, H.w * 0.05, H.h * 0.34);   // sideburns
+  ctx.fillRect(H.w * 0.735, 0, H.w * 0.05, H.h * 0.34);
+  if (!rough) {
+    ctx.fillStyle = P.stubble;                    // jaw stubble
+    ctx.beginPath(); ctx.ellipse(H.w * 0.5, H.h * 0.82, H.w * 0.24, H.h * 0.17, 0, 0, PI * 2); ctx.fill();
+    ctx.strokeStyle = P.mouth;                    // easy smile (below the nose)
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(H.w * 0.5, H.h * 0.70, H.w * 0.055, PI * 0.25, PI * 0.75); ctx.stroke();
+  }
+  ctx.restore();
+
+  // ---- swim shorts pattern (box projected)
+  const S = R_SHORTS;
+  ctx.save();
+  ctx.translate(S.x, S.y);
+  ctx.fillStyle = P.shorts;
+  ctx.fillRect(0, 0, S.w, S.h);
+  const rnd = mulberry32(20);
+  if (!rough && P.wave) {
+    ctx.strokeStyle = P.wave;
+    ctx.lineWidth = 2.5;
+    for (let k = 0; k < 3; k++) {
+      const y0 = S.h * (0.2 + k * 0.3);
+      ctx.beginPath();
+      for (let x = 0; x <= S.w; x += 4) {
+        const y = y0 + Math.sin((x / S.w) * PI * 4 + k * 1.7) * 3;
+        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+  for (let f = 0; f < 5; f++) {                   // hibiscus scatter
+    const fx = 6 + rnd() * (S.w - 12);
+    const fy = 6 + rnd() * (S.h - 12);
+    ctx.fillStyle = P.flower;
+    for (let pt = 0; pt < 5; pt++) {
+      const a = (pt / 5) * PI * 2 + rnd();
+      ctx.beginPath();
+      ctx.arc(fx + Math.cos(a) * 3.4, fy + Math.sin(a) * 3.4, 3.1, 0, PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = P.flowerC;
+    ctx.beginPath(); ctx.arc(fx, fy, 1.8, 0, PI * 2); ctx.fill();
+  }
+  ctx.restore();
+
+  // ---- flat cells
+  const cell = (r, fill) => { ctx.fillStyle = fill; ctx.fillRect(r.x, r.y, r.w, r.h); };
+  if (rough) {
+    cell(CELLS.skin, P.skinCell);
+  } else {
+    // whole-body sun ramp: shoulders light, ankles deep tan — every skin part
+    // maps its rest height into this cell, so joints never show a tone seam
+    const sg = ctx.createLinearGradient(0, CELLS.skin.y, 0, CELLS.skin.y + CELLS.skin.h);
+    sg.addColorStop(0, '#dca26f');
+    sg.addColorStop(1, '#bf7f54');
+    ctx.fillStyle = sg;
+    ctx.fillRect(CELLS.skin.x, CELLS.skin.y, CELLS.skin.w, CELLS.skin.h);
+  }
+  cell(CELLS.skin2, P.skin2Cell);
+  cell(CELLS.sole, P.sole);
+  cell(CELLS.strap, P.strap);
+  cell(CELLS.band, P.band);
+  cell(CELLS.hair, P.hair);
+  if (!rough) {                                   // curl speckle
+    const hr = mulberry32(99);
+    const hc = CELLS.hair;
+    for (let i = 0; i < 46; i++) {
+      ctx.fillStyle = hr() < 0.5 ? '#38281a' : '#120b08';
+      ctx.beginPath();
+      ctx.arc(hc.x + hr() * hc.w, hc.y + hr() * hc.h, 0.8 + hr() * 1.4, 0, PI * 2);
+      ctx.fill();
+    }
+  }
+  return c;
+}
+
+// ---------------------------------------------------------- geometry recipes
+const WHITE = [1, 1, 1];
+function colArr(hex) { const c = new THREE.Color(hex); return [c.r, c.g, c.b]; }
+
+function buildBodyGeometry() {
+  const M = new PartsMerge(true);
+  // continuous tan: sample the skin-ramp cell by rest height
+  const uvSkin = (x, y, z, nu, nv, out) => regionUV(CELLS.skin, 0.5, clamp(y / 1.55, 0.08, 0.92), out);
+  const uvSole = pointUV(CELLS.sole);
+  const uvStrap = pointUV(CELLS.strap);
+  const uvBand = pointUV(CELLS.band);
+  const uvTorso = cylUV(R_TORSO, 0.867, 1.494);
+  const uvHead = cylUV(R_HEAD, 1.446, 1.692);
+  const uvHair = (x, y, z, nu, nv, out) => regionUV(CELLS.hair, 0.1 + nu * 0.8, 0.1 + clamp(nv, 0, 1) * 0.8, out);
+  const uvShorts = (x, y, z, nu, nv, out) =>
+    regionUV(R_SHORTS, clamp(0.5 + x * 1.35, 0.03, 0.97), clamp((y - 0.58) / 0.52, 0.03, 0.97), out);
+
+  let geo;
+
+  // torso: broad chest, tucked waist, sloped shoulders, elliptical section
+  geo = capsuleGeo(0.165, 0.30, 16, 4, 6);
+  taperY(geo, TORSO_PROFILE);
+  geo.scale(0.74, 1, 1);       // native x becomes world z after the spin below
+  geo.rotateY(PI);             // lathe seam (+Z) → back
+  geo.translate(0, 1.18, 0);
+  M.add(geo, B.spine, uvTorso, WHITE);
+
+  // neck
+  geo = new THREE.CylinderGeometry(0.05, 0.057, 0.13, 10, 1, true);
+  geo.translate(0, 1.47, 0.006);
+  M.add(geo, B.head, uvSkin, WHITE);
+
+  // skull (sphere seam −X → back via −90°)
+  geo = new THREE.SphereGeometry(0.115, 18, 13);
+  geo.scale(1.0, 1.06, 0.93);
+  geo.rotateY(-PI / 2);
+  geo.translate(0, 1.565, 0.005);
+  M.add(geo, B.head, uvHead, WHITE);
+
+  // curly crop, tilted so the hairline sits above the shades
+  geo = new THREE.SphereGeometry(0.124, 16, 10, 0, PI * 2, 0, 1.78);
+  displaceNoise(geo, 0.0035, 37);
+  geo.rotateY(-PI / 2);
+  geo.rotateX(-0.32);
+  geo.translate(0, 1.59, -0.006);
+  M.add(geo, B.head, uvHair, WHITE);
+
+  // nose + ears
+  geo = new THREE.SphereGeometry(0.03, 10, 8);
+  geo.scale(0.62, 0.85, 0.95);
+  geo.translate(0, 1.556, 0.107);
+  M.add(geo, B.head, uvSkin, WHITE);
+  for (const s of [1, -1]) {
+    geo = new THREE.SphereGeometry(0.026, 8, 6);
+    geo.scale(0.55, 1.0, 0.85);
+    geo.translate(s * 0.105, 1.562, 0.006);
+    M.add(geo, B.head, uvSkin, WHITE);
+  }
+
+  // shorts: hip block + waistband (pelvis) + leg cuffs (thighs), one pattern
+  geo = capsuleGeo(0.148, 0.10, 14, 3, 3);
+  geo.scale(1.3, 0.82, 0.95);
+  geo.translate(0, 0.885, 0);
+  M.add(geo, B.pelvis, uvShorts, WHITE);
+  geo = new THREE.TorusGeometry(0.118, 0.0115, 7, 18);
+  geo.rotateX(PI / 2);
+  geo.scale(1.25, 1, 0.93);
+  geo.translate(0, 1.012, 0);
+  M.add(geo, B.pelvis, uvBand, WHITE);
+
+  for (const s of [1, -1]) {
+    const bThigh = s === 1 ? B.thighL : B.thighR;
+    const bShin = s === 1 ? B.shinL : B.shinR;
+    const bFoot = s === 1 ? B.footL : B.footR;
+    const bUpper = s === 1 ? B.upperL : B.upperR;
+    const bFore = s === 1 ? B.foreL : B.foreR;
+    const bHand = s === 1 ? B.handL : B.handR;
+
+    // ---- leg
+    geo = new THREE.CylinderGeometry(0.094, 0.102, 0.20, 14, 2, false);
+    geo.translate(s * 0.093, 0.72, 0);
+    M.add(geo, bThigh, uvShorts, WHITE);
+
+    geo = capsuleGeo(0.074, 0.27, 12);
+    taperY(geo, THIGH_PROFILE);
+    geo.translate(s * 0.093, 0.692, 0);
+    M.add(geo, bThigh, uvSkin, WHITE);
+
+    geo = capsuleGeo(0.06, 0.26, 12);
+    taperY(geo, SHIN_PROFILE);
+    geo.translate(s * 0.093, 0.285, 0);
+    M.add(geo, bShin, uvSkin, WHITE);
+
+    geo = new THREE.SphereGeometry(0.058, 9, 7);    // knee
+    geo.scale(0.95, 1, 1);
+    geo.translate(s * 0.093, 0.448, 0.008);
+    M.add(geo, bShin, uvSkin, WHITE);
+
+    // ---- havaianas + foot
+    geo = roundedBox(0.105, 0.026, 0.24, 0.011, 2);
+    geo.translate(s * 0.093, 0.013, 0.07);
+    M.add(geo, bFoot, uvSole, WHITE);
+    geo = new THREE.SphereGeometry(0.052, 12, 9);   // foot
+    geo.scale(0.95, 0.62, 1.9);
+    geo.translate(s * 0.093, 0.048, 0.065);
+    M.add(geo, bFoot, uvSkin, WHITE);
+    // strap: torus arch over the instep + tiny toe post — reads as a real
+    // flip-flop (straight boxes sink inside the foot ellipsoid)
+    geo = new THREE.TorusGeometry(0.05, 0.0055, 4, 12, PI);
+    geo.rotateX(0.3);
+    geo.translate(s * 0.093, 0.04, 0.092);
+    M.add(geo, bFoot, uvStrap, WHITE);
+    geo = roundedBox(0.008, 0.026, 0.008, 0.0025, 1);
+    geo.rotateX(0.5);
+    geo.translate(s * 0.093, 0.058, 0.13);
+    M.add(geo, bFoot, uvStrap, WHITE);
+
+    // ---- arm
+    geo = new THREE.SphereGeometry(0.067, 11, 8);   // bare deltoid (regata!)
+    geo.scale(1.05, 1.15, 1.0);
+    geo.translate(s * 0.229, 1.345, 0);
+    M.add(geo, bUpper, uvSkin, WHITE);
+
+    geo = capsuleGeo(0.055, 0.21, 12);
+    taperY(geo, UPPER_ARM_PROFILE);
+    geo.translate(s * 0.225, 1.24, 0);
+    M.add(geo, bUpper, uvSkin, WHITE);
+
+    geo = new THREE.SphereGeometry(0.05, 9, 7);     // elbow (rides the forearm)
+    geo.translate(s * 0.225, 1.062, 0.004);
+    M.add(geo, bFore, uvSkin, WHITE);
+
+    geo = capsuleGeo(0.047, 0.20, 12);
+    taperY(geo, FOREARM_PROFILE);
+    geo.translate(s * 0.225, 0.93, 0);
+    M.add(geo, bFore, uvSkin, WHITE);
+
+    // rounded mitt + thumb nub
+    geo = new THREE.SphereGeometry(0.05, 10, 8);
+    geo.scale(0.75, 1.2, 0.62);
+    geo.translate(s * 0.225, 0.765, 0.006);
+    M.add(geo, bHand, uvSkin, WHITE);
+    geo = new THREE.SphereGeometry(0.02, 7, 5);
+    geo.scale(0.65, 1.15, 0.95);
+    geo.translate(s * (0.225 - 0.03 * 1), 0.772, 0.024);
+    M.add(geo, bHand, uvSkin, WHITE);
+  }
+
+  const out = M.build();
+  bakeAO(out, BODY_OCC, true);
+  out.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 2.2);
+  return out;
+}
+
+function buildBlingGeometry() {
+  const M = new PartsMerge(true);
+  const GOLD = colArr(0xf6c14b);
+  const DARK = colArr(0x111318);
+  const uv0 = pointUV(CELLS.skin); // material has no map; any uv
+
+  // gold chain draped wide across the chest + medallion
+  // (negative tilt: the FRONT of the ring drops — necklaces hang down)
+  let geo = new THREE.TorusGeometry(0.093, 0.0075, 7, 24);
+  geo.rotateX(-1.35);
+  geo.scale(1.85, 1, 1.0);
+  geo.translate(0, 1.375, 0.048);
+  M.add(geo, B.spine, uv0, GOLD);
+  geo = new THREE.CylinderGeometry(0.016, 0.016, 0.005, 10);
+  geo.rotateX(1.25);
+  geo.translate(0, 1.335, 0.138);
+  M.add(geo, B.spine, uv0, GOLD);
+
+  // sunglasses: wrapped lenses + bridge + temples
+  for (const s of [1, -1]) {
+    geo = roundedBox(0.06, 0.046, 0.028, 0.009, 2);
+    geo.rotateY(s * 0.22);
+    geo.translate(s * 0.046, 1.576, 0.102);
+    M.add(geo, B.head, uv0, DARK);
+    geo = roundedBox(0.009, 0.012, 0.105, 0.003, 1);
+    geo.rotateY(-s * 0.344);
+    geo.translate(s * 0.09, 1.578, 0.048);
+    M.add(geo, B.head, uv0, DARK);
+  }
+  geo = roundedBox(0.026, 0.011, 0.013, 0.003, 1);
+  geo.translate(0, 1.582, 0.112);
+  M.add(geo, B.head, uv0, DARK);
+
+  const out = M.build();
+  bakeAO(out, BODY_OCC, false);
+  out.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 2.2);
+  return out;
+}
+
+// pistol with a real silhouette: slide + barrel + raked grip + trigger guard
+// + sights, chamfered, gun-local frame identical to the old one (muzzle −Y)
+function buildGunGeometry() {
+  const M = new PartsMerge(false);
+  const uv0 = pointUV(CELLS.skin);
+
+  let geo = roundedBox(0.034, 0.175, 0.05, 0.007, 2);   // slide
+  geo.translate(0, -0.075, 0.002);
+  M.add(geo, 0, uv0, WHITE);
+  geo = new THREE.CylinderGeometry(0.011, 0.011, 0.02, 10);  // barrel tip
+  geo.translate(0, -0.168, -0.002);
+  M.add(geo, 0, uv0, WHITE);
+  geo = roundedBox(0.03, 0.045, 0.075, 0.008, 2);       // grip, raked back
+  geo.rotateX(0.28);
+  geo.translate(0, -0.005, -0.048);
+  M.add(geo, 0, uv0, WHITE);
+  geo = new THREE.TorusGeometry(0.018, 0.0045, 5, 10);  // trigger guard
+  geo.rotateY(PI / 2);
+  geo.translate(0, -0.038, -0.018);
+  M.add(geo, 0, uv0, WHITE);
+  geo = roundedBox(0.016, 0.012, 0.012, 0.003, 1);      // rear sight
+  geo.translate(0, -0.002, 0.029);
+  M.add(geo, 0, uv0, WHITE);
+  geo = roundedBox(0.007, 0.01, 0.01, 0.002, 1);        // front sight
+  geo.translate(0, -0.152, 0.029);
+  M.add(geo, 0, uv0, WHITE);
+
+  const out = M.build();
+  bakeAO(out, GUN_OCC, false);
+  return out;
+}
+
+// ============================================================== CharacterRig
 export class CharacterRig {
   constructor() {
     this.root = new THREE.Group();
@@ -44,159 +668,91 @@ export class CharacterRig {
     };
   }
 
-  _mat(color, rough = 0.85, metal = 0) {
-    return new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
-  }
-
-  _limb(radius, len, mat) {
-    const g = new THREE.Group();
-    const m = new THREE.Mesh(new THREE.CapsuleGeometry(radius, len, 4, 10), mat);
-    m.position.y = -(len / 2) - radius * 0.25;
-    g.add(m);
-    return g;
-  }
-
   _build() {
-    const skin = this._mat(0xc9865a, 0.62);
-    const shirt = this._mat(0xffcf33, 0.92);     // canary regata
-    const shorts = this._mat(0x1565e0, 0.88);    // vivid blue
-    const hairMat = this._mat(0x221610, 0.95);
-    const dark = this._mat(0x14161a, 0.45);
-    const sole = this._mat(0xf5f2e8, 0.95);
-    const strap = this._mat(0xd8342c, 0.8);      // havaianas red strap
-    const gold = this._mat(0xe8c14d, 0.32, 0.85);
-
-    // --- core chain: root → tilt (swim/death pitch) → pelvis → spine → head
+    // --- joints are Bones now, at the SAME pivots the animation was tuned for
     this.tilt = new THREE.Group();
     this.root.add(this.tilt);
 
-    this.pelvis = new THREE.Group();
-    this.pelvis.position.y = HIP_Y;
-    this.tilt.add(this.pelvis);
+    const bone = (name, x, y, z, parent) => {
+      const b = new THREE.Bone();
+      b.name = name;
+      b.position.set(x, y, z);
+      parent.add(b);
+      return b;
+    };
 
-    const pelvisMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.145, 0.1, 4, 12), shorts);
-    pelvisMesh.scale.set(1.25, 0.8, 0.9);
-    pelvisMesh.position.y = 0.02;
-    this.pelvis.add(pelvisMesh);
+    this.pelvis = bone('pelvis', 0, HIP_Y, 0, this.tilt);
+    this.spine = bone('spine', 0, 0.13, 0, this.pelvis);
+    this.head = bone('head', 0, 0.47, 0, this.spine);
 
-    this.spine = new THREE.Group();
-    this.spine.position.y = 0.13;
-    this.pelvis.add(this.spine);
+    const mkArm = (side) => {
+      const upper = bone('upper' + side, 0.225 * side, 0.375, 0, this.spine);
+      const fore = bone('fore' + side, 0, -0.3, 0, upper);
+      const hand = bone('hand' + side, 0, -0.29, 0, fore);
+      return { upper, fore, hand };
+    };
+    this.armL = mkArm(1);
+    this.armR = mkArm(-1);
 
-    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.28, 4, 14), shirt);
-    torso.scale.set(1.28, 1, 0.72);
-    torso.position.y = 0.2;
-    this.spine.add(torso);
-
-    // sun-kissed chest above the regata neckline
-    const chest = new THREE.Mesh(new THREE.SphereGeometry(0.145, 12, 8), skin);
-    chest.scale.set(1.12, 0.5, 0.68);
-    chest.position.set(0, 0.385, 0.012);
-    this.spine.add(chest);
-
-    const chain = new THREE.Mesh(new THREE.TorusGeometry(0.088, 0.008, 6, 18), gold);
-    chain.position.set(0, 0.36, 0.07);
-    chain.rotation.x = 1.32;
-    this.spine.add(chain);
-
-    // --- head
-    this.head = new THREE.Group();
-    this.head.position.y = 0.47;
-    this.spine.add(this.head);
-
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.052, 0.1, 8), skin);
-    neck.position.y = 0.01;
-    this.head.add(neck);
-
-    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.112, 14, 12), skin);
-    skull.scale.set(0.92, 1.08, 0.98);
-    skull.position.y = 0.105;
-    this.head.add(skull);
-
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), hairMat);
-    hair.scale.set(0.94, 0.9, 0.98);
-    hair.position.set(0, 0.15, -0.024);
-    this.head.add(hair);
-
-    const glasses = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.04, 0.036), dark);
-    glasses.position.set(0, 0.115, 0.096);
-    this.head.add(glasses);
-    const templeL = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.11), dark);
-    templeL.position.set(0.082, 0.115, 0.042);
-    this.head.add(templeL);
-    const templeR = templeL.clone();
-    templeR.position.x = -0.082;
-    this.head.add(templeR);
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.032, 0.022), skin);
-    nose.position.set(0, 0.08, 0.106);
-    this.head.add(nose);
-
-    // --- arms (side: +1 = character's left = +X when facing +Z)
-    this.armL = this._armChain(skin, dark, +1);
-    this.armR = this._armChain(skin, dark, -1);
+    const mkLeg = (side) => {
+      const thigh = bone('thigh' + side, 0.093 * side, -0.02, 0, this.pelvis);
+      const shin = bone('shin' + side, 0, -0.4, 0, thigh);
+      const foot = bone('foot' + side, 0, -0.4, 0.015, shin);
+      return { thigh, shin, foot };
+    };
+    this.legL = mkLeg(1);
+    this.legR = mkLeg(-1);
 
     // pistol lives on the right forearm, hidden until aiming
     this.gun = new THREE.Group();
     this.gun.position.set(0, -0.29, 0.012);
-    const slide = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.16, 0.045), dark);
-    slide.position.y = -0.06;
-    this.gun.add(slide);
-    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.055, 0.08), dark);
-    grip.position.set(0, 0.005, 0.035);
-    grip.rotation.x = 0.3;
-    this.gun.add(grip);
+    this.armR.fore.add(this.gun);
     this._muzzleObj = new THREE.Object3D();
-    this._muzzleObj.position.set(0, -0.15, 0);
+    this._muzzleObj.position.set(0, -0.175, 0);
     this.gun.add(this._muzzleObj);
     this.gun.visible = false;
-    this.armR.fore.add(this.gun);
 
-    // --- legs
-    this.legL = this._legChain(skin, shorts, sole, strap, +1);
-    this.legR = this._legChain(skin, shorts, sole, strap, -1);
+    // --- skeleton bound in the rest pose (order must match B indices)
+    const bones = [
+      this.pelvis, this.spine, this.head,
+      this.armL.upper, this.armL.fore, this.armL.hand,
+      this.armR.upper, this.armR.fore, this.armR.hand,
+      this.legL.thigh, this.legL.shin, this.legL.foot,
+      this.legR.thigh, this.legR.shin, this.legR.foot,
+    ];
+    this.root.updateMatrixWorld(true);
+    const skeleton = new THREE.Skeleton(bones);
 
-    this.root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-  }
+    // --- materials (env-map speculars arrive free via scene.environment)
+    const atlas = buildAtlas();
+    const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+    if (atlas) {
+      bodyMat.map = atlas.map;
+      bodyMat.roughnessMap = atlas.rough;
+    } else {
+      bodyMat.color.setHex(0xd39a68);
+      bodyMat.roughness = 0.78;
+    }
+    const blingMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.24, metalness: 0.85 });
+    const gunMat = new THREE.MeshStandardMaterial({ color: 0x2b2e33, vertexColors: true, roughness: 0.35, metalness: 0.8 });
 
-  _armChain(skin, dark, side) {
-    const upper = this._limb(0.052, 0.2, skin);
-    upper.position.set(0.225 * side, 0.375, 0);
-    this.spine.add(upper);
-    const deltoid = new THREE.Mesh(new THREE.SphereGeometry(0.062, 10, 8), skin);
-    upper.add(deltoid);
-    const fore = this._limb(0.045, 0.19, skin);
-    fore.position.y = -0.3;
-    upper.add(fore);
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 6), skin);
-    hand.position.y = -0.29;
-    fore.add(hand);
-    return { upper, fore, hand };
-  }
+    // --- three draw calls total
+    const ident = new THREE.Matrix4();
+    const body = new THREE.SkinnedMesh(buildBodyGeometry(), bodyMat);
+    body.bind(skeleton, ident);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    this.root.add(body);
 
-  _legChain(skin, shorts, sole, strap, side) {
-    const thigh = this._limb(0.072, 0.26, skin);
-    thigh.position.set(0.093 * side, -0.02, 0);
-    this.pelvis.add(thigh);
-    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.089, 0.082, 0.18, 10), shorts);
-    cuff.position.y = -0.1;
-    thigh.add(cuff);
-    const shin = this._limb(0.056, 0.24, skin);
-    shin.position.y = -0.4;
-    thigh.add(shin);
-    const foot = new THREE.Group();
-    foot.position.set(0, -0.4, 0.015);
-    shin.add(foot);
-    const soleM = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.024, 0.235), sole);
-    soleM.position.set(0, -0.028, 0.045);
-    foot.add(soleM);
-    const footM = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.045, 0.185), skin);
-    footM.position.set(0, 0.006, 0.035);
-    foot.add(footM);
-    const strapM = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.016, 0.05), strap);
-    strapM.position.set(0, -0.004, 0.105);
-    strapM.rotation.x = -0.25;
-    foot.add(strapM);
-    return { thigh, shin, foot };
+    const bling = new THREE.SkinnedMesh(buildBlingGeometry(), blingMat);
+    bling.bind(skeleton, ident);
+    this.root.add(bling);
+
+    const gunMesh = new THREE.Mesh(buildGunGeometry(), gunMat);
+    gunMesh.castShadow = true;
+    this.gun.add(gunMesh);
+
+    this._meshes = [body, bling, gunMesh];
   }
 
   setVisible(v) { this.root.visible = !!v; }

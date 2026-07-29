@@ -1,6 +1,12 @@
 // nature.js — palms, jungle canopy, and the favela climbing its morro.
+// The palm is the star of the orla: a gently bent, ring-banded tapered trunk
+// with coconuts, crowned by eight arched drooping fronds (serrated alpha-tested
+// strips), each palm leaning its own way — still just TWO instanced draws.
+// NOTE: the shared rand() call sequence is preserved verbatim (spot placement,
+// per-instance yaw) so favela/jungle layouts and all AABBs stay byte-identical.
+// New visual randomness runs on a private makePrng stream.
 import * as THREE from 'three';
-import { groundHeight, hillHeight, coastalX, rand, randRange, HILLS } from './terrain.js';
+import { groundHeight, hillHeight, coastalX, rand, randRange, makePrng, HILLS } from './terrain.js';
 import { mergeGeoms } from './geometry.js';
 import { makeFrondTexture, makeFavelaTexture } from './textures.js';
 
@@ -28,8 +34,29 @@ function nearPolyline(x, z, pts, dist) {
   return false;
 }
 
+// append a THREE geometry into a triangle-soup sink with a flat color
+function appendGeo(sink, geo, dx, dy, dz, cr, cg, cb) {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  const p = g.attributes.position, no = g.attributes.normal;
+  for (let i = 0; i < p.count; i++) {
+    sink.pos.push(p.getX(i) + dx, p.getY(i) + dy, p.getZ(i) + dz);
+    sink.nor.push(no.getX(i), no.getY(i), no.getZ(i));
+    sink.uv.push(0, 0);
+    sink.col.push(cr, cg, cb);
+  }
+}
+
+function sinkGeo(sink) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(sink.pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(sink.nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(sink.uv, 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(sink.col, 3));
+  return g;
+}
+
 // ---------------------------------------------------------------------------
-// Palms — curved trunk + radial frond crown, instanced twice with shared transforms.
+// Palms — curved trunk + arched frond crown, instanced twice with shared transforms.
 export function buildPalms(avoid) {
   const spots = [];
 
@@ -59,41 +86,114 @@ export function buildPalms(avoid) {
   }
 
   const n = spots.length;
+  const pr = makePrng(0x50A17A); // decorative stream — rand() untouched
 
-  // trunk: gently curved stack of tapered segments
-  const trunkParts = [];
-  let tx = 0, ty = 0, lean = 0.06;
-  for (let k = 0; k < 4; k++) {
-    const seg = new THREE.CylinderGeometry(0.16 - k * 0.02, 0.2 - k * 0.02, 2.1, 5);
-    const m = new THREE.Matrix4()
-      .makeRotationZ(lean * (k + 1))
-      .setPosition(tx, ty + 1.0, 0);
-    trunkParts.push({ geo: seg, matrix: m });
-    ty += 2.0;
-    tx += lean * (k + 1) * 2.0;
+  // ---- trunk: bent tapered tube with leaf-scar banding + coconuts ----------
+  const RINGS = 8, RAD = 7, TH = 7.6, BEND = 1.35;
+  const tSink = { pos: [], nor: [], uv: [], col: [] };
+  const cBark = new THREE.Color(0x8a6d4a);
+  const rings = [];
+  for (let i = 0; i < RINGS; i++) {
+    const tt = i / (RINGS - 1);
+    rings.push({
+      y: tt * TH,
+      cx: BEND * tt * tt, // the signature carioca lean
+      r: 0.17 - 0.06 * tt + 0.10 * Math.pow(Math.max(0, 1 - tt * 5), 2), // base flare → taper
+      // ring banding + ground AO at the foot, brightening upward
+      sh: (i === 0 ? 0.55 : 0.78 + 0.26 * tt) * (i % 2 ? 0.88 : 1.0) * (1 + 0.05 * Math.sin(i * 2.7)),
+    });
   }
-  const trunkGeo = mergeGeoms(trunkParts);
-  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x8a6d4a });
+  const NY = 0.14; // slight upward normal tilt softens the tube shading
+  function trunkVert(R, a, jw) {
+    const nl = Math.hypot(Math.cos(a), NY, Math.sin(a));
+    tSink.pos.push(R.cx + Math.cos(a) * R.r, R.y, Math.sin(a) * R.r);
+    tSink.nor.push(Math.cos(a) / nl, NY / nl, Math.sin(a) / nl);
+    tSink.uv.push(0, 0);
+    const s = R.sh * jw;
+    tSink.col.push(cBark.r * s, cBark.g * s, cBark.b * s);
+  }
+  for (let i = 0; i < RINGS - 1; i++) {
+    const A = rings[i], B = rings[i + 1];
+    for (let j = 0; j < RAD; j++) {
+      const a0 = (j / RAD) * Math.PI * 2, a1 = ((j + 1) / RAD) * Math.PI * 2;
+      const j0 = 1 + 0.05 * Math.sin(j * 2.4 + i), j1 = 1 + 0.05 * Math.sin((j + 1) * 2.4 + i);
+      trunkVert(A, a0, j0); trunkVert(B, a1, j1); trunkVert(A, a1, j1);
+      trunkVert(A, a0, j0); trunkVert(B, a0, j0); trunkVert(B, a1, j1);
+    }
+  }
+  { // top cap
+    const T = rings[RINGS - 1];
+    for (let j = 0; j < RAD; j++) {
+      const a0 = (j / RAD) * Math.PI * 2, a1 = ((j + 1) / RAD) * Math.PI * 2;
+      tSink.pos.push(T.cx, T.y + 0.06, 0,
+        T.cx + Math.cos(a1) * T.r, T.y, Math.sin(a1) * T.r,
+        T.cx + Math.cos(a0) * T.r, T.y, Math.sin(a0) * T.r);
+      for (let k = 0; k < 3; k++) {
+        tSink.nor.push(0, 1, 0);
+        tSink.uv.push(0, 0);
+        tSink.col.push(cBark.r * 0.9, cBark.g * 0.9, cBark.b * 0.9);
+      }
+    }
+  }
+  // coconut cluster tucked under the crown
+  const coco = new THREE.SphereGeometry(0.17, 6, 5);
+  appendGeo(tSink, coco, BEND + 0.26, TH - 0.28, 0.10, 0.196, 0.137, 0.078);
+  appendGeo(tSink, coco, BEND - 0.10, TH - 0.34, 0.28, 0.230, 0.163, 0.094);
+  appendGeo(tSink, coco, BEND - 0.14, TH - 0.24, -0.24, 0.176, 0.120, 0.070);
+  const trunkGeo = sinkGeo(tSink);
+  const trunkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 });
   const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
   trunks.castShadow = true;
 
-  // crown: 7 frond planes drooping outward from the top
-  const frondTex = makeFrondTexture();
-  const crownParts = [];
-  const topX = tx + 0.1, topY = ty + 0.2;
-  for (let k = 0; k < 7; k++) {
-    const a = (k / 7) * Math.PI * 2;
-    const plane = new THREE.PlaneGeometry(4.6, 1.9);
-    plane.translate(2.2, 0, 0); // pivot at frond base
-    const m = new THREE.Matrix4()
-      .multiply(new THREE.Matrix4().makeTranslation(topX, topY, 0))
-      .multiply(new THREE.Matrix4().makeRotationY(a))
-      .multiply(new THREE.Matrix4().makeRotationZ(-0.5 - (k % 3) * 0.22));
-    crownParts.push({ geo: plane, matrix: m });
+  // ---- crown: 8 arched, drooping, serrated frond strips --------------------
+  const cSink = { pos: [], nor: [], uv: [], col: [] };
+  const topX = BEND + 0.05, topY = TH + 0.18;
+  const FRONDS = 8, SEG = 6;
+  for (let k = 0; k < FRONDS; k++) {
+    const a = (k / FRONDS) * Math.PI * 2 + (pr() - 0.5) * 0.5;
+    const L = 3.2 + pr() * 1.0;          // frond length
+    const A = 0.55 + pr() * 0.20;        // initial climb
+    const B = A + 0.35 + pr() * 0.18;    // total droop (tip falls below the crown)
+    const fb = 0.85 + pr() * 0.30;       // per-frond brightness
+    const dx = Math.cos(a), dz = Math.sin(a);
+    const sx = -dz, sz = dx;             // strip side direction
+    const P = [];
+    for (let i = 0; i <= SEG; i++) {
+      const s = i / SEG;
+      P.push({
+        x: topX + dx * L * s,
+        y: topY + L * (A * s - B * s * s),
+        z: dz * L * s,
+        hw: 0.10 + 0.46 * Math.pow(Math.sin(Math.PI * Math.min(s, 0.999)), 0.7),
+        s,
+      });
+    }
+    for (let i = 0; i <= SEG; i++) { // smooth per-row normals along the arc
+      const p0 = P[Math.max(0, i - 1)], p1 = P[Math.min(SEG, i + 1)];
+      const tx = p1.x - p0.x, ty = p1.y - p0.y, tz = p1.z - p0.z;
+      let nx = -sz * ty, ny = sz * tx - sx * tz, nz = sx * ty;
+      if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      P[i].nx = nx / nl; P[i].ny = ny / nl; P[i].nz = nz / nl;
+    }
+    function frondVert(row, side) {
+      cSink.pos.push(row.x + sx * row.hw * side, row.y, row.z + sz * row.hw * side);
+      cSink.nor.push(row.nx, row.ny, row.nz);
+      cSink.uv.push(row.s, side > 0 ? 1 : 0);
+      // dark at the crown, sun-bleached warm at the tip
+      const sh = fb * (0.52 + 0.53 * Math.min(1, row.s * 2.0));
+      cSink.col.push(sh * (1 + 0.12 * row.s), sh * (1 + 0.03 * row.s), sh * (1 - 0.10 * row.s));
+    }
+    for (let i = 0; i < SEG; i++) {
+      const r0 = P[i], r1 = P[i + 1];
+      frondVert(r0, -1); frondVert(r0, 1); frondVert(r1, 1);
+      frondVert(r0, -1); frondVert(r1, 1); frondVert(r1, -1);
+    }
   }
-  const crownGeo = mergeGeoms(crownParts);
-  const crownMat = new THREE.MeshLambertMaterial({
-    map: frondTex, alphaTest: 0.4, side: THREE.DoubleSide, color: 0xffffff,
+  const crownGeo = sinkGeo(cSink);
+  const crownMat = new THREE.MeshStandardMaterial({
+    map: makeFrondTexture(), alphaTest: 0.45, side: THREE.DoubleSide,
+    vertexColors: true, roughness: 0.7, metalness: 0,
   });
   const crowns = new THREE.InstancedMesh(crownGeo, crownMat, n);
 
@@ -101,9 +201,16 @@ export function buildPalms(avoid) {
   for (let i = 0; i < n; i++) {
     const s = spots[i];
     const y = groundHeight(s.x, s.z);
-    const ry = rand() * Math.PI * 2;
-    setInst(trunks, i, s.x, y, s.z, ry, s.s, s.s, s.s);
-    setInst(crowns, i, s.x, y, s.z, ry, s.s, s.s, s.s);
+    const ry = rand() * Math.PI * 2; // shared stream — same call count as before
+    const leanA = pr() * Math.PI * 2, lean = 0.02 + pr() * 0.09;
+    const sy = s.s * (0.92 + pr() * 0.18);
+    _e.set(Math.sin(leanA) * lean, ry, Math.cos(leanA) * lean);
+    _q.setFromEuler(_e);
+    _p.set(s.x, y - 0.06, s.z);
+    _s.set(s.s, sy, s.s);
+    _m.compose(_p, _q, _s);
+    trunks.setMatrixAt(i, _m);
+    crowns.setMatrixAt(i, _m);
     aabbs.push({ minX: s.x - 0.4, maxX: s.x + 0.4, minZ: s.z - 0.4, maxZ: s.z + 0.4, height: 9 * s.s });
   }
   trunks.instanceMatrix.needsUpdate = true;
@@ -140,7 +247,17 @@ export function buildJungle(avoid) {
     { geo: new THREE.CylinderGeometry(0.25, 0.35, 2.4, 5), matrix: new THREE.Matrix4().makeTranslation(0, 1.2, 0) },
     { geo: new THREE.SphereGeometry(2.6, 7, 6), matrix: new THREE.Matrix4().makeScale(1, 0.75, 1).setPosition(0, 3.6, 0) },
   ]);
-  const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  { // canopy AO: shadowed underside → sunlit top; dark trunk
+    const p = geo.attributes.position;
+    const col = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) {
+      const y = p.getY(i);
+      const s = y < 1.7 ? 0.5 : 0.58 + 0.5 * Math.min(1, Math.max(0, (y - 1.9) / 3.2));
+      col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = s;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  }
+  const mat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
   const mesh = new THREE.InstancedMesh(geo, mat, n);
   const c = new THREE.Color();
   for (let i = 0; i < n; i++) {
@@ -185,8 +302,18 @@ export function buildFavela(avoid) {
   const maxStacks = Math.floor(boxes.length * 0.3);
   const n = boxes.length + maxStacks;
   const geo = new THREE.BoxGeometry(1, 1, 1);
+  { // ground-contact AO baked into the unit box (grounds every shack for free)
+    const p = geo.attributes.position;
+    const col = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) {
+      const s = 0.70 + 0.38 * (p.getY(i) + 0.5);
+      col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = s;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  }
   const mat = new THREE.MeshLambertMaterial({
     map: tex.map, emissiveMap: tex.emissiveMap, emissive: 0xffffff, emissiveIntensity: 0,
+    vertexColors: true, // baked AO (windows stay bright — emissive is untinted)
   });
   const mesh = new THREE.InstancedMesh(geo, mat, n);
   const c = new THREE.Color();

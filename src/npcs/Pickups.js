@@ -1,6 +1,6 @@
-// Spinning glowy money pickups dropped by unlucky pedestrians.
+// Spinning gold-coin money pickups dropped by unlucky pedestrians.
 import * as THREE from 'three';
-import { makeDollarTexture, makeGlowTexture } from './pedBodies.js';
+import { makeCoinTexture, makeCoinGeometry, makeGlowTexture } from './pedBodies.js';
 
 const POOL = 14;
 const LIFE = 40;
@@ -9,23 +9,24 @@ export class Pickups {
   constructor(game) {
     this.game = game;
     this.items = [];
-    const dollarTex = makeDollarTexture();
-    const glowTex = makeGlowTexture();
-    const dollarMat = new THREE.MeshBasicMaterial({
-      map: dollarTex, transparent: true, side: THREE.DoubleSide,
-      depthWrite: false, color: 0xbfffd0,
+    // one geometry + two materials shared by the whole pool (2 draws per active
+    // pickup, same as the old $-plane + sprite). Metallic gold catches the
+    // scene environment map; a warm emissive keeps it readable at night.
+    const coinMat = new THREE.MeshStandardMaterial({
+      map: makeCoinTexture(), metalness: 0.85, roughness: 0.28,
+      emissive: 0x6b4a10, emissiveIntensity: 0.45,
     });
     const glowMat = new THREE.SpriteMaterial({
-      map: glowTex, transparent: true, blending: THREE.AdditiveBlending,
-      depthWrite: false, opacity: 0.9,
+      map: makeGlowTexture(), transparent: true, blending: THREE.AdditiveBlending,
+      depthWrite: false, opacity: 0.85,
     });
-    const plane = new THREE.PlaneGeometry(0.46, 0.46);
+    const coinGeo = makeCoinGeometry();
     for (let i = 0; i < POOL; i++) {
       const group = new THREE.Group();
-      const bill = new THREE.Mesh(plane, dollarMat);
+      const coin = new THREE.Mesh(coinGeo, coinMat);
       const glow = new THREE.Sprite(glowMat);
-      glow.scale.set(1.5, 1.5, 1);
-      group.add(bill, glow);
+      glow.scale.set(1.4, 1.4, 1);
+      group.add(coin, glow);
       group.visible = false;
       game.scene.add(group);
       this.items.push({ group, active: false, value: 0, t: 0, baseY: 0, seed: Math.random() * 7 });

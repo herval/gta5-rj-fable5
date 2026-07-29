@@ -158,6 +158,7 @@ function offsetPolyline(pts, off) {
 export function buildRoadMeshes(roads) {
   const roadGeos = [];
   const walkGeos = [];
+  const curbGeos = [];
   const lampData = [];
 
   for (const road of roads) {
@@ -166,12 +167,14 @@ export function buildRoadMeshes(roads) {
     const lift = road.kind === 'hill' ? 0.3 : 0.12;
     roadGeos.push({ geo: buildRibbon(pts, road.width, groundHeight, lift, 36) });
 
-    // sidewalks
+    // sidewalks + the light concrete curb lip between walk and asphalt
     const sides = road.sidewalk === 'both' ? [-1, 1] : road.sidewalk === 'west' ? [-1] : [];
     for (const s of sides) {
       const off = s * (road.width / 2 + 2.4);
       const walkPts = offsetPolyline(pts, off);
       walkGeos.push({ geo: buildRibbon(walkPts, 4.4, groundHeight, 0.26, 8) });
+      const curbPts = offsetPolyline(pts, s * (road.width / 2 + 0.35));
+      curbGeos.push({ geo: buildRibbon(curbPts, 0.7, groundHeight, 0.3, 8) });
     }
 
     // lamp posts: along streets & avenue, alternating sides, every ~45m
@@ -195,18 +198,28 @@ export function buildRoadMeshes(roads) {
   }
 
   const asphalt = makeAsphaltTexture();
-  const roadMat = new THREE.MeshLambertMaterial({ map: asphalt, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const roadMat = new THREE.MeshStandardMaterial({
+    map: asphalt, roughness: 0.94, metalness: 0,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  });
   const roadMesh = new THREE.Mesh(mergeGeoms(roadGeos), roadMat);
   roadMesh.receiveShadow = true;
   roadMesh.name = 'roads';
 
   const walkTex = makeSidewalkTexture();
-  const walkMat = new THREE.MeshLambertMaterial({ map: walkTex });
+  const walkMat = new THREE.MeshStandardMaterial({ map: walkTex, roughness: 0.9, metalness: 0 });
   const sidewalkMesh = new THREE.Mesh(mergeGeoms(walkGeos), walkMat);
   sidewalkMesh.receiveShadow = true;
   sidewalkMesh.name = 'sidewalks';
 
-  return { roadMesh, sidewalkMesh, lampData };
+  // curbs: one merged mesh, slightly proud of both surfaces so the pale
+  // concrete edge catches the sun along every street
+  const curbMat = new THREE.MeshStandardMaterial({ color: 0xc9c5b9, roughness: 0.82, metalness: 0 });
+  const curbMesh = new THREE.Mesh(mergeGeoms(curbGeos), curbMat);
+  curbMesh.receiveShadow = true;
+  curbMesh.name = 'curbs';
+
+  return { roadMesh, sidewalkMesh, curbMesh, lampData };
 }
 
 // The Copacabana promenade — a 20m wave-mosaic ribbon on the beach side of the avenue.
@@ -215,7 +228,8 @@ export function buildCalcadao() {
   for (let z = -620; z <= 800; z += 20) pts.push({ x: coastalX(z) + 19, z });
   const geo = buildRibbon(pts, 20, groundHeight, 0.18, 32);
   const t = makeCalcadaoTexture();
-  const mat = new THREE.MeshLambertMaterial({ map: t });
+  // polished portuguese stone — low roughness so the mosaic glints at golden hour
+  const mat = new THREE.MeshStandardMaterial({ map: t, roughness: 0.55, metalness: 0 });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.name = 'calcadao';

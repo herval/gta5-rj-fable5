@@ -24,8 +24,8 @@ export class VehicleSystem {
     this._elapsed = 0;
     this._engParams = { rpm: 0, throttle: 0, volume: 0, position: null }; // reused, no per-frame allocs
 
-    // shared resources for type extras
-    this.sharedBarGeo = new THREE.BoxGeometry(0.44, 0.13, 0.26);
+    // shared resources for type extras (police bar lenses live in each vehicle's
+    // merged lights mesh now — no separate bar geometry needed)
     this.sharedSignGeo = signBoxGeo(0.56, 0.2, 0.26); // TAXI readable on front AND back, blank elsewhere
     this.sharedSignMat = new THREE.MeshBasicMaterial({ map: textTexture('TAXI', '#fffdf0', '#151515', 128, 48, 'bold 34px Arial') });
 

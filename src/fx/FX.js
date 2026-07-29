@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { TimeCycle } from './TimeCycle.js';
 import { Sky } from './Sky.js';
 import { ParticleSystem } from './Particles.js';
+import { PostFX } from './PostFX.js';
+import { EnvLight } from './EnvLight.js';
+import { ContactShadows } from './ContactShadows.js';
 
 // ─── FX — light, sky and spectacle ──────────────────────────────────────────
 // Owns: the day/night cycle (advances game.state.timeOfDay, 24h ≈ 10 real
@@ -9,6 +12,10 @@ import { ParticleSystem } from './Particles.js';
 // box, hemisphere fill, fog + exposure synced to the sky, the sky dome
 // (stars, moon, clouds, shooting stars), city night mode + ocean animation,
 // pooled particles for every crunchy event, and a fullscreen impact flash.
+// Plus the beauty-pass layer: PostFX (bloom + ACES + FXAA + film grade via
+// fx.render), EnvLight (PMREM sky environment → speculars on every
+// MeshStandardMaterial), and ContactShadows (soft blobs grounding every
+// vehicle and the player).
 
 const DAY_RATE = 24 / 600;         // hours per real second → full day in 10 min
 const SHADOW_DIST = 170;           // light sits this far up-sun from the anchor
@@ -27,6 +34,30 @@ export class FX {
     this.sky = new Sky(scene, game.renderer ? game.renderer.getPixelRatio() : 1);
     this.sky.linkPalette(this.cycle.out);
     this.particles = new ParticleSystem(scene);
+
+    // ── beauty-pass subsystems — each degrades gracefully on failure ──
+    this.post = null;
+    this._postBroken = false;
+    try {
+      this.post = new PostFX(game);
+    } catch (err) {
+      console.error('[FX] PostFX init failed — falling back to plain render:', err);
+      this.post = null;
+    }
+    this.envLight = null;
+    try {
+      this.envLight = new EnvLight(game, this.cycle.out);
+    } catch (err) {
+      console.error('[FX] EnvLight init failed — no environment map:', err);
+      this.envLight = null;
+    }
+    this.contactShadows = null;
+    try {
+      this.contactShadows = new ContactShadows(game);
+    } catch (err) {
+      console.error('[FX] ContactShadows init failed:', err);
+      this.contactShadows = null;
+    }
 
     // ── sun / moon directional light with player-following shadow box ──
     const sun = new THREE.DirectionalLight(0xfff6e4, 2.8);
@@ -250,7 +281,10 @@ export class FX {
 
     this.hemi.color.copy(out.hemiSky);
     this.hemi.groundColor.copy(out.hemiGround);
-    this.hemi.intensity = out.hemiI;
+    // With the PMREM environment feeding every MeshStandardMaterial, the flat
+    // hemisphere fill comes down during the day so baked AO and speculars can
+    // read; at night it returns to full (the env map is dim then anyway).
+    this.hemi.intensity = out.hemiI * (this.envLight ? 1 - 0.28 * (1 - night) : 1);
 
     // 4. atmosphere: fog hue rides the horizon color; exposure dims at night
     const fog = g.scene.fog;
@@ -263,6 +297,9 @@ export class FX {
 
     // 5. sky dome, stars, moon, clouds, shooting stars
     this.sky.update(dt, elapsed, g.camera, this._sunDir, this._moonDir, sunVis, night);
+
+    // 5b. PMREM environment map — re-baked from the same palette at ≤0.5 Hz
+    if (this.envLight) this.envLight.update(dt, this._sunDir, this._moonDir, sunVis, night, out.scatter);
 
     // 6. city hooks (city is constructed after FX — guard)
     const city = g.city;
@@ -284,6 +321,39 @@ export class FX {
 
     // 9. impact flash decay
     this._updateFlash(dt);
+
+    // 10. post-processing mood rides the cycle
+    if (this.post) this.post.setMood(night, out.scatter);
+  }
+
+  // ── frame presentation — called by main.js instead of renderer.render ────
+  // Contact blobs are placed HERE (after every system already moved this
+  // frame) so they never trail a fast car by a frame. Composer chain when
+  // healthy; if it ever throws we rethrow ONCE (main.js logs + covers that
+  // frame) and permanently drop to a plain render here.
+  render(dt) {
+    const g = this.game;
+
+    if (this.contactShadows) {
+      try {
+        this.contactShadows.update(this.nightFactor);
+      } catch (err) {
+        console.error('[FX] ContactShadows update failed — disabling:', err);
+        try { this.contactShadows.mesh.count = 0; g.scene.remove(this.contactShadows.mesh); } catch (e) { /* already gone */ }
+        this.contactShadows = null;
+      }
+    }
+
+    if (this.post && !this._postBroken) {
+      try {
+        this.post.render(dt);
+        return;
+      } catch (err) {
+        this._postBroken = true;
+        throw err;
+      }
+    }
+    g.renderer.render(g.scene, g.camera);
   }
 
   _driftSmoke(elapsed) {

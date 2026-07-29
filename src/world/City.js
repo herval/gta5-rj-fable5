@@ -37,8 +37,8 @@ export class City {
     // ---- roads + graph ----------------------------------------------------
     const roads = defineRoads();
     this.roadGraph = buildGraph(roads);
-    const { roadMesh, sidewalkMesh, lampData } = buildRoadMeshes(roads);
-    root.add(roadMesh, sidewalkMesh);
+    const { roadMesh, sidewalkMesh, curbMesh, lampData } = buildRoadMeshes(roads);
+    root.add(roadMesh, sidewalkMesh, curbMesh);
     const calc = buildCalcadao();
     root.add(calc.mesh);
 

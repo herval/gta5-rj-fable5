@@ -35,37 +35,79 @@ export function mergeGeoms(entries) {
 
 // Building box: 4 side faces UV-tiled so one facade-texture cell ≈ cell meters,
 // top face pinned to a tiny plain-wall spot of the texture. No bottom face.
-// Origin at base center. Returns triangle soup arrays pushed into `sink` {pos,nor,uv}.
-export function pushBuildingBox(sink, cx, baseY, cz, w, h, d, cell) {
+// Origin at base center. Pushes triangle soup into `sink` {pos,nor,uv,col}.
+//
+// Baked vertex AO (the anti-"low poly" pass): `tint` [r,g,b] is the building's
+// paint job; on top of it every wall gets a darkened ground-contact band, softly
+// shaded corner columns, and a gentle top-lit gradient, so no facade reads as a
+// single flat color. opts:
+//   groundAO  bottom-band darkening (default 0.60)
+//   bandH     contact band height in meters (default 3.2, clamped to 45% of h)
+//   cornerAO  corner-column shade (default 0.90)
+//   topLight  brightness at the roofline (default 1.07)
+//   plain     pin ALL UVs to a bare-wall texel + skip column splits (parapets)
+export function pushBuildingBox(sink, cx, baseY, cz, w, h, d, cell, tint, opts) {
+  const o = opts || {};
   const hw = w / 2, hd = d / 2;
   const perTile = cell * 8; // facade texture holds an 8×8 window grid
-  const uW = w / perTile;
-  const uD = d / perTile;
-  const vH = h / perTile;
   const y0 = baseY, y1 = baseY + h;
+  const t0 = tint ? tint[0] : 1, t1 = tint ? tint[1] : 1, t2 = tint ? tint[2] : 1;
+  const plain = !!o.plain;
+  const groundAO = o.groundAO !== undefined ? o.groundAO : 0.60;
+  const topLight = o.topLight !== undefined ? o.topLight : 1.07;
+  const cornerAO = o.cornerAO !== undefined ? o.cornerAO : 0.90;
+  const bandH = Math.min(o.bandH !== undefined ? o.bandH : 3.2, h * 0.45);
+  const yb = y0 + bandH;
+  const PU = 0.012, PV = 0.5; // bare-wall texel
 
-  // face helper: quad from a->b horizontally, y0..y1, outward normal (nx,nz), u tiles
-  function side(ax, az, bx, bz, nx, nz, uTiles) {
-    const { pos, nor, uv } = sink;
-    // two triangles, CCW seen from outside
-    pos.push(ax, y0, az, bx, y0, bz, bx, y1, bz);
-    pos.push(ax, y0, az, bx, y1, bz, ax, y1, az);
-    for (let i = 0; i < 6; i++) nor.push(nx, 0, nz);
-    uv.push(0, 0, uTiles, 0, uTiles, vH);
-    uv.push(0, 0, uTiles, vH, 0, vH);
+  function vert(x, y, z, nx, nz, u, v, s) {
+    sink.pos.push(x, y, z);
+    sink.nor.push(nx, 0, nz);
+    if (plain) sink.uv.push(PU, PV); else sink.uv.push(u, v);
+    sink.col.push(t0 * s, t1 * s, t2 * s);
   }
-  side(cx - hw, cz + hd, cx + hw, cz + hd, 0, 1, uW);   // +Z
-  side(cx + hw, cz - hd, cx - hw, cz - hd, 0, -1, uW);  // -Z
-  side(cx + hw, cz + hd, cx + hw, cz - hd, 1, 0, uD);   // +X
-  side(cx - hw, cz - hd, cx - hw, cz + hd, -1, 0, uD);  // -X
-  // top face — pin to plain-wall pixel (u,v near 0.01,0.99 of texture)
+  // quad on the a->b edge between column fractions fa..fb, rows ya..yb2.
+  // sa/sb = bottom/top shade, ca/cb = left/right corner shade (multiplied).
+  function quad(ax, az, bx, bz, nx, nz, uT, fa, fb, ya, yb2, va, vb, sa, sb, ca, cb) {
+    const x0 = ax + (bx - ax) * fa, z0 = az + (bz - az) * fa;
+    const x1 = ax + (bx - ax) * fb, z1 = az + (bz - az) * fb;
+    vert(x0, ya, z0, nx, nz, uT * fa, va, sa * ca);
+    vert(x1, ya, z1, nx, nz, uT * fb, va, sa * cb);
+    vert(x1, yb2, z1, nx, nz, uT * fb, vb, sb * cb);
+    vert(x0, ya, z0, nx, nz, uT * fa, va, sa * ca);
+    vert(x1, yb2, z1, nx, nz, uT * fb, vb, sb * cb);
+    vert(x0, yb2, z0, nx, nz, uT * fa, vb, sb * ca);
+  }
+  function side(ax, az, bx, bz, nx, nz, len) {
+    const uT = len / perTile;
+    if (plain) {
+      quad(ax, az, bx, bz, nx, nz, uT, 0, 1, y0, y1, 0, h / perTile, 1, 1, 1, 1);
+      return;
+    }
+    const vm = bandH / perTile, vh = h / perTile;
+    const ef = Math.min(0.18, 1.6 / len); // corner strip ≤ 1.6m
+    const colsSpec = [[0, ef, cornerAO, 1], [ef, 1 - ef, 1, 1], [1 - ef, 1, 1, cornerAO]];
+    for (let k = 0; k < 3; k++) {
+      const fa = colsSpec[k][0], fb = colsSpec[k][1], ca = colsSpec[k][2], cb = colsSpec[k][3];
+      quad(ax, az, bx, bz, nx, nz, uT, fa, fb, y0, yb, 0, vm, groundAO, 1, ca, cb);
+      quad(ax, az, bx, bz, nx, nz, uT, fa, fb, yb, y1, vm, vh, 1, topLight, ca, cb);
+    }
+  }
+  side(cx - hw, cz + hd, cx + hw, cz + hd, 0, 1, w);   // +Z
+  side(cx + hw, cz - hd, cx - hw, cz - hd, 0, -1, w);  // -Z
+  side(cx + hw, cz + hd, cx + hw, cz - hd, 1, 0, d);   // +X
+  side(cx - hw, cz - hd, cx - hw, cz + hd, -1, 0, d);  // -X
+  // top face — pin to plain-wall pixel, lifted a touch (sun-baked roof slab)
   {
-    const { pos, nor, uv } = sink;
+    const { pos, nor, uv, col } = sink;
     pos.push(cx - hw, y1, cz - hd, cx - hw, y1, cz + hd, cx + hw, y1, cz + hd);
     pos.push(cx - hw, y1, cz - hd, cx + hw, y1, cz + hd, cx + hw, y1, cz - hd);
-    for (let i = 0; i < 6; i++) nor.push(0, 1, 0);
-    const u0 = 0.01, v0 = 0.5;
-    for (let i = 0; i < 6; i++) uv.push(u0, v0);
+    const rs = plain ? 1 : topLight * 0.98;
+    for (let i = 0; i < 6; i++) {
+      nor.push(0, 1, 0);
+      uv.push(PU, PV);
+      col.push(t0 * rs, t1 * rs, t2 * rs);
+    }
   }
 }
 
@@ -74,6 +116,9 @@ export function sinkToGeometry(sink) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(sink.pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(sink.nor, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(sink.uv, 2));
+  if (sink.col && sink.col.length) {
+    g.setAttribute('color', new THREE.Float32BufferAttribute(sink.col, 3));
+  }
   return g;
 }
 

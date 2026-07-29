@@ -2,7 +2,7 @@
 // Each ped is a set of slots across per-part InstancedMeshes, animated by
 // composing matrices per frame (no per-frame allocations).
 import * as THREE from 'three';
-import { makePedGeometries, makeStripeTexture, pickOutfit, copOutfit } from './pedBodies.js';
+import { makePedGeometries, makeStripeTexture, makeFaceTexture, pickOutfit, copOutfit } from './pedBodies.js';
 
 export const MAX_PEDS = 72;
 const CIV_TARGET = 58;
@@ -51,8 +51,13 @@ export class PedCrowd {
     this._rng = Math.random;
 
     const geo = makePedGeometries();
+    // MeshStandardMaterial: picks up the scene environment map (FX sets it) for
+    // soft speculars. vertexColors carries the baked per-part AO; per-instance
+    // outfit colors still multiply on top via instanceColor.
     const mk = (g, opts = {}) => {
-      const mat = new THREE.MeshLambertMaterial({ color: 0xffffff, ...opts });
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff, vertexColors: true, metalness: 0, roughness: 0.9, ...opts,
+      });
       const im = new THREE.InstancedMesh(g, mat, MAX_PEDS);
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       im.frustumCulled = false;
@@ -65,10 +70,12 @@ export class PedCrowd {
       return im;
     };
     this.meshes = {
-      legL: mk(geo.leg), legR: mk(geo.leg),
-      armL: mk(geo.arm), armR: mk(geo.arm),
-      torso: mk(geo.torso), torsoK: mk(geo.torso, { map: makeStripeTexture() }),
-      shorts: mk(geo.shorts), head: mk(geo.head), hair: mk(geo.hair),
+      legL: mk(geo.leg, { roughness: 0.8 }), legR: mk(geo.leg, { roughness: 0.8 }),
+      armL: mk(geo.arm, { roughness: 0.8 }), armR: mk(geo.arm, { roughness: 0.8 }),
+      torso: mk(geo.torso, { roughness: 0.95 }), torsoK: mk(geo.torso, { roughness: 0.95, map: makeStripeTexture() }),
+      shorts: mk(geo.shorts, { roughness: 0.95 }),
+      head: mk(geo.head, { roughness: 0.65, map: makeFaceTexture() }),
+      hair: mk(geo.hair, { roughness: 0.55 }),
     };
     const m = this.meshes;
     this._meshList = [m.legL, m.legR, m.armL, m.armR, m.torso, m.torsoK, m.shorts, m.head, m.hair];
@@ -150,6 +157,17 @@ export class PedCrowd {
   // ---- spawn / release ---------------------------------------------------
   _makePed(slot, x, z, role, outfit) {
     const rng = this._rng;
+    // silhouette archetypes: broad / slim / short-stocky / average — height via
+    // uniform scale, build via a lateral (x/z) width multiplier on the matrix
+    let scale, wide;
+    if (role === 'cop') { scale = 1.0 + rng() * 0.06; wide = 1.12; }
+    else {
+      const arch = rng();
+      if (arch < 0.30) { scale = 0.97 + rng() * 0.10; wide = 1.12 + rng() * 0.06; }      // broad
+      else if (arch < 0.55) { scale = 0.99 + rng() * 0.11; wide = 0.85 + rng() * 0.06; } // slim
+      else if (arch < 0.72) { scale = 0.84 + rng() * 0.06; wide = 1.04 + rng() * 0.07; } // short & stocky
+      else { scale = 0.92 + rng() * 0.16; wide = 0.96 + rng() * 0.07; }                  // average
+    }
     const ped = {
       isPed: true,
       id: this._nextId++,
@@ -159,7 +177,7 @@ export class PedCrowd {
       heading: rng() * Math.PI * 2,
       targetHeading: 0,
       speed: 0, maxWalk: 1.15 + rng() * 0.75,
-      phase: rng() * 6.28, scale: 0.92 + rng() * 0.16,
+      phase: rng() * 6.28, scale, wide,
       seed: rng() * 100,
       stateT: 0, stateDur: 0,
       deadT: 0, deathYaw: 0,
@@ -516,11 +534,12 @@ export class PedCrowd {
   }
 
   _part(mesh, p, sinH, cosH, def, baseY, rx, s) {
-    const ox = def[1] * s, oy = def[2] * s, oz = def[3] * s;
+    const w = p.wide, sw = s * w;
+    const ox = def[1] * sw, oy = def[2] * s, oz = def[3] * sw;
     _v1.set(p.pos.x + ox * cosH + oz * sinH, baseY + oy, p.pos.z - ox * sinH + oz * cosH);
     _e.set(rx, p.heading, 0, 'YXZ');
     _q.setFromEuler(_e);
-    _v3.set(s, s, s);
+    _v3.set(sw, s, sw);
     _m.compose(_v1, _q, _v3);
     mesh.setMatrixAt(p.slot, _m);
   }
@@ -541,11 +560,12 @@ export class PedCrowd {
     }
     _e.set(rx, p.deathYaw, 0, 'YXZ');
     _q.setFromEuler(_e);
-    _v3.set(shrink, shrink, shrink);
+    const w = p.wide;
+    _v3.set(shrink * w, shrink, shrink * w);
     const torsoM = p.outfit.striped ? m.torsoK : m.torso;
     for (let i = 0; i < PARTS.length; i++) {
       const def = PARTS[i];
-      _v2.set(def[1] * s, def[2] * s, def[3] * s).applyQuaternion(_q);
+      _v2.set(def[1] * s * w, def[2] * s, def[3] * s * w).applyQuaternion(_q);
       _v1.set(p.pos.x + _v2.x, y + _v2.y + 0.06, p.pos.z + _v2.z);
       _m.compose(_v1, _q, _v3);
       let mesh;

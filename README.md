@@ -4,7 +4,8 @@ A GTA-style open-world game set in Rio de Janeiro. Runs entirely in the browser.
 **100% procedural** — every building, vehicle, character, texture, sound effect and the
 baile-funk soundtrack is generated in code. Zero asset files. Three.js r170 (vendored).
 
-![dusk](screenshots/dusk-avenue.jpg)
+![orla](screenshots/orla-golden.jpg)
+![taxi](screenshots/taxi.jpg)
 
 ## Play
 

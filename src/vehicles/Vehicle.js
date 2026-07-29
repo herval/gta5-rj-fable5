@@ -1,9 +1,12 @@
 // One vehicle: contract-shaped state + visual rig (fake suspension, wheels, lights, fire).
 // Physics lives in VehicleSystem; this class owns everything you can SEE.
+// Rig = 3 merged meshes (body / glass / lights) + wheel meshes (+ taxi sign).
+// Head/tail/police-bar states are painted into the lights mesh's vertex colors —
+// one draw call for every lamp on the vehicle, updated only when state changes.
 import * as THREE from 'three';
 import { SPECS } from './specs.js';
 import { buildBody } from './bodies.js';
-import { wheelGeo } from './meshLib.js';
+import { wheelGeo, finishTexture } from './meshLib.js';
 
 const LIGHT = {
   headOff: 0x4d4a40, headOn: 0xffefbe,
@@ -11,7 +14,9 @@ const LIGHT = {
   barRedOff: 0x5a1015, barRedOn: 0xff2436, barBlueOff: 0x101c4a, barBlueOn: 0x2f66ff,
 };
 
-let WHEEL_MAT = null; // shared across all vehicles
+// shared across all vehicles (finish texture drives per-part rough/metal in one call)
+let WHEEL_MAT = null, GLASS_MAT = null, LIGHTS_MAT = null;
+const _lc = new THREE.Color();
 
 export class Vehicle {
   constructor(system, id, type, x, z, heading, variant) {
@@ -55,18 +60,37 @@ export class Vehicle {
     this.fire = null;
 
     // ---- rig -------------------------------------------------------------
-    if (!WHEEL_MAT) WHEEL_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.1, flatShading: true });
-    this.bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.3, roughness: 0.48, flatShading: true });
+    const ftex = finishTexture();
+    if (!WHEEL_MAT) {
+      WHEEL_MAT = new THREE.MeshStandardMaterial({
+        vertexColors: true, roughness: 1, metalness: 1, roughnessMap: ftex, metalnessMap: ftex,
+      });
+    }
+    if (!GLASS_MAT) {
+      GLASS_MAT = new THREE.MeshStandardMaterial({
+        vertexColors: true, roughness: 0.05, metalness: 0,
+        transparent: true, opacity: 0.85, depthWrite: false, envMapIntensity: 1.25,
+      });
+    }
+    if (!LIGHTS_MAT) LIGHTS_MAT = new THREE.MeshBasicMaterial({ vertexColors: true });
+
+    this.bodyMat = new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 1, metalness: 1, roughnessMap: ftex, metalnessMap: ftex,
+    });
     this.bodyMesh = new THREE.Mesh(build.bodyGeo, this.bodyMat);
     this.bodyMesh.castShadow = true;
 
-    this.headMat = new THREE.MeshBasicMaterial({ color: LIGHT.headOff });
-    this.tailMat = new THREE.MeshBasicMaterial({ color: LIGHT.tailOff });
-    const headMesh = new THREE.Mesh(build.headGeo, this.headMat);
-    const tailMesh = new THREE.Mesh(build.tailGeo, this.tailMat);
+    // per-vehicle CLONE of the lights geometry — its color attribute is this
+    // vehicle's lamp state (head/tail/brake/police bar), painted on change only.
+    this._lightsGeo = build.lights.geo.clone();
+    this._ranges = build.lights.ranges;
+    this._lightsAttr = this._lightsGeo.getAttribute('color');
+    this._lightKey = -1; // force initial paint
+    const lightsMesh = new THREE.Mesh(this._lightsGeo, LIGHTS_MAT);
 
     this.bodyGroup = new THREE.Group(); // fake-suspension roll/pitch happens here
-    this.bodyGroup.add(this.bodyMesh, headMesh, tailMesh);
+    this.bodyGroup.add(this.bodyMesh, lightsMesh);
+    if (build.glassGeo) this.bodyGroup.add(new THREE.Mesh(build.glassGeo, GLASS_MAT));
 
     // moto leans everything (wheels included); cars roll only the body
     this.leanGroup = null;
@@ -90,21 +114,8 @@ export class Vehicle {
       this.wheelPivots.push({ pivot, mesh, steer: wi.steer, r: wi.r });
     }
 
-    // type extras
-    this.barMats = null;
-    if (type === 'police') {
-      const barY = build.extras?.barY ?? 1.44;
-      this.barMats = [
-        new THREE.MeshBasicMaterial({ color: LIGHT.barRedOff }),
-        new THREE.MeshBasicMaterial({ color: LIGHT.barBlueOff }),
-      ];
-      const barGeo = system.sharedBarGeo;
-      const red = new THREE.Mesh(barGeo, this.barMats[0]);
-      const blue = new THREE.Mesh(barGeo, this.barMats[1]);
-      red.position.set(-0.24, barY, -0.15);
-      blue.position.set(0.24, barY, -0.15);
-      this.bodyGroup.add(red, blue);
-    } else if (type === 'taxi') {
+    // type extras — taxi roof sign (shared geo/mat, UV logic untouched)
+    if (type === 'taxi') {
       const sign = new THREE.Mesh(system.sharedSignGeo, system.sharedSignMat);
       sign.position.set(0, build.extras?.signY ?? 1.5, -0.21);
       this.bodyGroup.add(sign);
@@ -127,16 +138,20 @@ export class Vehicle {
 
   setLights(on) {
     this.lightsOn = !!on;
-    if (!on && this.barMats) {
-      this.barMats[0].color.setHex(LIGHT.barRedOff);
-      this.barMats[1].color.setHex(LIGHT.barBlueOff);
-    }
+    this._lightKey = -1; // repaint lamp colors next frame (bar off included)
   }
 
   // ---- visuals -----------------------------------------------------------
   _applyTint() {
     const f = this.dead ? 0.16 : 0.45 + 0.55 * (this.health / 100);
     this.bodyMat.color.setScalar(f);
+  }
+
+  _paintRange(range, hex) {
+    if (!range) return;
+    _lc.set(hex);
+    const a = this._lightsAttr;
+    for (let i = range[0]; i < range[1]; i++) a.setXYZ(i, _lc.r, _lc.g, _lc.b);
   }
 
   updateVisuals(dt, elapsed, night) {
@@ -170,17 +185,22 @@ export class Vehicle {
       this.bodyGroup.position.y = 0;
     }
 
-    // lights
+    // lights — vertex-color painted, only on state change
     const c = this.controls;
-    const braking = c.brake > 0.15 || c.handbrake || (c.throttle < -0.1 && this.speed > 0.6);
+    const braking = !this.dead && (c.brake > 0.15 || c.handbrake || (c.throttle < -0.1 && this.speed > 0.6));
     const headsOn = !this.dead && (this.lightsOn || (night && this.driver !== null));
-    this.headMat.color.setHex(headsOn ? LIGHT.headOn : LIGHT.headOff);
-    this.tailMat.color.setHex(braking && !this.dead ? LIGHT.tailBrake : (headsOn ? LIGHT.tailOn : LIGHT.tailOff));
-
-    if (this.barMats && this.lightsOn && !this.dead) {
-      const phase = Math.floor(elapsed * 7) % 2 === 0;
-      this.barMats[0].color.setHex(phase ? LIGHT.barRedOn : LIGHT.barRedOff);
-      this.barMats[1].color.setHex(phase ? LIGHT.barBlueOff : LIGHT.barBlueOn);
+    let barPhase = 0; // 0 off, 1 red, 2 blue
+    if (this._ranges.barRed && this.lightsOn && !this.dead) {
+      barPhase = Math.floor(elapsed * 7) % 2 === 0 ? 1 : 2;
+    }
+    const key = (headsOn ? 1 : 0) | (braking ? 2 : 0) | (barPhase << 2);
+    if (key !== this._lightKey) {
+      this._lightKey = key;
+      this._paintRange(this._ranges.head, headsOn ? LIGHT.headOn : LIGHT.headOff);
+      this._paintRange(this._ranges.tail, braking ? LIGHT.tailBrake : (headsOn ? LIGHT.tailOn : LIGHT.tailOff));
+      this._paintRange(this._ranges.barRed, barPhase === 1 ? LIGHT.barRedOn : LIGHT.barRedOff);
+      this._paintRange(this._ranges.barBlue, barPhase === 2 ? LIGHT.barBlueOn : LIGHT.barBlueOff);
+      this._lightsAttr.needsUpdate = true;
     }
 
     if (this.fire) {
@@ -213,9 +233,7 @@ export class Vehicle {
 
   dispose() {
     this.bodyMat.dispose();
-    this.headMat.dispose();
-    this.tailMat.dispose();
-    if (this.barMats) { this.barMats[0].dispose(); this.barMats[1].dispose(); }
+    this._lightsGeo.dispose(); // per-vehicle clone; all other geo/materials are shared
     if (this.fire) {
       this.fire.outer.geometry.dispose(); this.fire.outer.material.dispose();
       this.fire.inner.geometry.dispose(); this.fire.inner.material.dispose();
