@@ -607,7 +607,7 @@ function buildBlingGeometry() {
 
 // pistol with a real silhouette: slide + barrel + raked grip + trigger guard
 // + sights, chamfered, gun-local frame identical to the old one (muzzle −Y)
-function buildGunGeometry() {
+export function buildGunGeometry() {
   const M = new PartsMerge(false);
   const uv0 = pointUV(CELLS.skin);
 

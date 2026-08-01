@@ -3,6 +3,7 @@
 // composing matrices per frame (no per-frame allocations).
 import * as THREE from 'three';
 import { makePedGeometries, makeStripeTexture, makeFaceTexture, pickOutfit, copOutfit } from './pedBodies.js';
+import { PedVisualsGLB } from './PedVisualsGLB.js';
 
 export const MAX_PEDS = 72;
 const CIV_TARGET = 58;
@@ -49,6 +50,12 @@ export class PedCrowd {
     this._nodeById = null;
     this._screamBudget = 2;
     this._rng = Math.random;
+
+    // asset-based crowd when the character GLBs loaded (CONTRACT v2);
+    // otherwise the original instanced procedural bodies below
+    this.glb = PedVisualsGLB.available(game.assets) ? new PedVisualsGLB(game, MAX_PEDS) : null;
+    this._dt = 1 / 60;
+    if (this.glb) { this.meshes = null; this._meshList = []; return; }
 
     const geo = makePedGeometries();
     // MeshStandardMaterial: picks up the scene environment map (FX sets it) for
@@ -198,6 +205,7 @@ export class PedCrowd {
   }
 
   _applyColors(ped) {
+    if (this.glb) { this.glb.assign(ped); return; }
     const o = ped.outfit, m = this.meshes, s = ped.slot;
     m.head.setColorAt(s, o.skin);
     m.hair.setColorAt(s, o.hair);
@@ -228,6 +236,7 @@ export class PedCrowd {
     const i = this.peds.indexOf(ped);
     if (i === -1) return;
     this.peds.splice(i, 1);
+    if (this.glb) this.glb.release(ped.slot);
     const L = this._meshList;
     for (let k = 0; k < L.length; k++) L[k].setMatrixAt(ped.slot, _zero);
     this._free.push(ped.slot);
@@ -329,6 +338,7 @@ export class PedCrowd {
 
   // ---- per-frame ---------------------------------------------------------
   update(dt, elapsed, playerPos) {
+    this._dt = dt;
     this._screamBudget = Math.min(3, this._screamBudget + dt * 0.7);
     this._streamT -= dt;
     this._chatT -= dt;
@@ -501,6 +511,7 @@ export class PedCrowd {
 
   // ---- rendering ---------------------------------------------------------
   _writeLive(p, elapsed) {
+    if (this.glb) { this.glb.writeLive(p, this._dt, elapsed); return; }
     const m = this.meshes;
     const s = p.scale;
     const speedF = Math.min(1, p.speed * 0.5);
@@ -545,6 +556,7 @@ export class PedCrowd {
   }
 
   _writeDead(p) {
+    if (this.glb) { this.glb.writeDead(p, this._dt); return; }
     const m = this.meshes;
     const s = p.scale;
     const f = Math.min(1, p.deadT / 0.45);

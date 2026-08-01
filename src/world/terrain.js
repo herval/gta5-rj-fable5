@@ -95,7 +95,7 @@ function fnoise(x, z) {
 // Column density is graded toward the shoreline so the wet-sand waterline and
 // dune banding resolve at ~5m while the far inland keeps ~12m cells (same
 // triangle budget as a uniform grid).
-export function buildTerrainMesh() {
+export function buildTerrainMesh(assets) {
   const SEG = 256;
   const geo = new THREE.PlaneGeometry(WORLD * 2, WORLD * 2, SEG, SEG);
   geo.rotateX(-Math.PI / 2);
@@ -207,6 +207,12 @@ export function buildTerrainMesh() {
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true, map: detail, roughness: 0.965, metalness: 0,
   });
+  if (assets && assets.texture && assets.texture('sand-n')) {
+    // faint real-ground relief (ambientCG, CC0) — ~7m tiling, subtle enough to
+    // read as sand ripple on the beach and packed dirt in town
+    mat.normalMap = assets.tiled('sand-n', 300, 300);
+    mat.normalScale = new THREE.Vector2(0.35, 0.35);
+  }
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.name = 'terrain';

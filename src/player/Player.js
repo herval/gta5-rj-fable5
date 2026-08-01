@@ -5,6 +5,7 @@
 // tight exponential response, the orbit is instant, only follow is damped.
 import * as THREE from 'three';
 import { CharacterRig } from './CharacterRig.js';
+import { GLBRig } from './GLBRig.js';
 import { ThirdPersonCamera } from './ThirdPersonCamera.js';
 import { Pistol } from './Pistol.js';
 
@@ -41,8 +42,16 @@ export class Player {
     this.onGround = true;
     this.swimming = false;
 
-    // rig + camera + gun
-    this.rig = new CharacterRig();
+    // rig + camera + gun — asset-based character when the GLB loaded,
+    // procedural fallback otherwise (CONTRACT v2)
+    if (game.assets && game.assets.has && game.assets.has('char-woman-a')) {
+      try { this.rig = new GLBRig(game.assets); } catch (e) {
+        console.error('[player] GLBRig failed, using procedural rig:', e);
+        this.rig = new CharacterRig();
+      }
+    } else {
+      this.rig = new CharacterRig();
+    }
     this.rig.root.position.copy(this.position);
     this.rig.root.rotation.y = this.heading;
     game.scene.add(this.rig.root);

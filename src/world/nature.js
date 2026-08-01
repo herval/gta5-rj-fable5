@@ -7,7 +7,7 @@
 // New visual randomness runs on a private makePrng stream.
 import * as THREE from 'three';
 import { groundHeight, hillHeight, coastalX, rand, randRange, makePrng, HILLS } from './terrain.js';
-import { mergeGeoms } from './geometry.js';
+import { mergeGeoms, bakeModelToGeometry } from './geometry.js';
 import { makeFrondTexture, makeFavelaTexture } from './textures.js';
 
 const _m = new THREE.Matrix4();
@@ -55,9 +55,89 @@ function sinkGeo(sink) {
   return g;
 }
 
+// Kenney's mint-teal foliage / salmon bark read as candy — remap baked vertex
+// colors to the carioca palette with per-vertex variation so surfaces don't
+// render flat. Verts where green dominates are foliage → green ramp; the rest
+// go to `other` (bark brown, granite gray...) or stay untouched when null
+// (flower petals).
+function remapKenneyColors(geo, foliage, foliageDark, other, otherDark) {
+  const fol = new THREE.Color(foliage), folD = new THREE.Color(foliageDark);
+  const oth = other !== null ? new THREE.Color(other) : null;
+  const othD = other !== null ? new THREE.Color(otherDark) : null;
+  const c = new THREE.Color();
+  const col = geo.attributes.color, pos = geo.attributes.position;
+  for (let i = 0; i < col.count; i++) {
+    const isLeaf = col.getY(i) > col.getX(i);
+    if (!isLeaf && !oth) continue;
+    const j = 0.5 + 0.5 * Math.sin(pos.getX(i) * 12.9 + pos.getY(i) * 7.7 + pos.getZ(i) * 5.3);
+    c.copy(isLeaf ? fol : oth).lerp(isLeaf ? folD : othD, j * 0.55);
+    col.setXYZ(i, c.r, c.g, c.b);
+  }
+  return geo;
+}
+
+// ---------------------------------------------------------------------------
+// Asset palms — Kenney Nature Kit models (CC0), instanced per variant.
+// Same spots, same aabbs, and crucially the SAME shared-rand() call count as
+// the procedural path so every other scatter in the world stays put.
+function buildPalmsGLB(spots, pr, assets) {
+  const VARIANTS = ['palm-detail-tall', 'palm-tall', 'palm-bend', 'palm'];
+  const defs = [];
+  for (const key of VARIANTS) {
+    const model = assets.model(key);
+    if (!model) continue;
+    const geo = bakeModelToGeometry(model);
+    remapKenneyColors(geo, 0x3d8a3a, 0x2c6b2e, 0x8a6d4a, 0x6b543a);
+    geo.computeBoundingBox();
+    const h = Math.max(0.1, geo.boundingBox.max.y - geo.boundingBox.min.y);
+    defs.push({ key, geo, norm: 8.4 / h, idxs: [] });
+  }
+  if (!defs.length) return null;
+
+  // deterministic variant pick per spot (private stream)
+  const picks = [];
+  for (let i = 0; i < spots.length; i++) {
+    // the orla rows favor the tall/bent silhouettes, hills get the shorter mix
+    const r = pr();
+    const vi = (r * r * defs.length) | 0;
+    picks.push(Math.min(vi, defs.length - 1));
+    defs[picks[i]].idxs.push(i);
+  }
+
+  const group = new THREE.Group();
+  const aabbs = [];
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 });
+  const meshes = defs.map((d) => {
+    const im = new THREE.InstancedMesh(d.geo, mat, d.idxs.length);
+    im.castShadow = true;
+    im.receiveShadow = false;
+    group.add(im);
+    return im;
+  });
+  const slot = defs.map(() => 0);
+  for (let i = 0; i < spots.length; i++) {
+    const s = spots[i];
+    const y = groundHeight(s.x, s.z);
+    const ry = rand() * Math.PI * 2; // shared stream — same call count as before
+    const leanA = pr() * Math.PI * 2, lean = 0.02 + pr() * 0.06;
+    const sy = s.s * (0.92 + pr() * 0.18);
+    const d = defs[picks[i]];
+    const k = d.norm;
+    _e.set(Math.sin(leanA) * lean, ry, Math.cos(leanA) * lean);
+    _q.setFromEuler(_e);
+    _p.set(s.x, y - 0.05, s.z);
+    _s.set(s.s * k, sy * k, s.s * k);
+    _m.compose(_p, _q, _s);
+    meshes[picks[i]].setMatrixAt(slot[picks[i]]++, _m);
+    aabbs.push({ minX: s.x - 0.4, maxX: s.x + 0.4, minZ: s.z - 0.4, maxZ: s.z + 0.4, height: 9 * s.s });
+  }
+  for (const m of meshes) m.instanceMatrix.needsUpdate = true;
+  return { group, aabbs };
+}
+
 // ---------------------------------------------------------------------------
 // Palms — curved trunk + arched frond crown, instanced twice with shared transforms.
-export function buildPalms(avoid) {
+export function buildPalms(avoid, assets) {
   const spots = [];
 
   // the classic double row along the calçadão
@@ -87,6 +167,12 @@ export function buildPalms(avoid) {
 
   const n = spots.length;
   const pr = makePrng(0x50A17A); // decorative stream — rand() untouched
+
+  // asset path (CONTRACT v2) — falls through to procedural palms when missing
+  if (assets && assets.has && assets.has('palm-tall')) {
+    const glb = buildPalmsGLB(spots, pr, assets);
+    if (glb) return glb;
+  }
 
   // ---- trunk: bent tapered tube with leaf-scar banding + coconuts ----------
   const RINGS = 8, RAD = 7, TH = 7.6, BEND = 1.35;
@@ -355,4 +441,80 @@ export function buildFavela(avoid) {
   function setNight(t) { mat.emissiveIntensity = t * 1.1; }
   const landmark = { x: cx, y: groundHeight(cx, cz), z: cz, name: 'Morro Dois Corações' };
   return { group, aabbs, setNight, landmark };
+}
+
+// ---------------------------------------------------------------------------
+// Garden garnish — Kenney bushes/flowers/rocks (CC0) sprinkled where cariocas
+// would plant them: calçadão planters, the Lapa plaza, downtown park fringes,
+// granite boulders at the Sugarloaf shore. Pure decoration (no AABBs except
+// the big rocks), private prng, skipped entirely without assets.
+export function buildGarden(avoid, assets) {
+  if (!assets || !assets.has || !assets.has('bush')) return null;
+  const pr = makePrng(0xF10A5);
+  const group = new THREE.Group();
+  const aabbs = [];
+
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
+  const mk = (key, spots, normH, opts = {}) => {
+    if (!spots.length) return;
+    const model = assets.model(key);
+    if (!model) return;
+    const geo = bakeModelToGeometry(model);
+    remapKenneyColors(geo, opts.leaf ?? 0x4a9440, opts.leafDark ?? 0x2f6f33, opts.other ?? null, opts.otherDark ?? null);
+    geo.computeBoundingBox();
+    const h = Math.max(0.05, geo.boundingBox.max.y - geo.boundingBox.min.y);
+    const norm = normH / h;
+    const im = new THREE.InstancedMesh(geo, mat, spots.length);
+    im.castShadow = !!opts.shadow;
+    for (let i = 0; i < spots.length; i++) {
+      const s = spots[i];
+      const k = norm * s.s;
+      setInst(im, i, s.x, groundHeight(s.x, s.z) - 0.03, s.z, pr() * Math.PI * 2, k, k * (0.9 + pr() * 0.2), k);
+      if (opts.collide) {
+        const half = normH * s.s * 0.5;
+        aabbs.push({ minX: s.x - half, maxX: s.x + half, minZ: s.z - half, maxZ: s.z + half, height: normH * s.s });
+      }
+    }
+    im.instanceMatrix.needsUpdate = true;
+    group.add(im);
+  };
+
+  // calçadão planter rows — bushes between the palm pairs
+  const bushes = [], bushesBig = [], flowers = [[], [], []];
+  for (let z = -590; z <= 770; z += 26) {
+    if (pr() < 0.7) bushes.push({ x: coastalX(z) + 10.5 + (pr() - 0.5) * 2, z: z + 13, s: 0.8 + pr() * 0.5 });
+    if (pr() < 0.35) bushesBig.push({ x: coastalX(z) + 28 + (pr() - 0.5) * 3, z: z + (pr() - 0.5) * 8, s: 0.9 + pr() * 0.6 });
+  }
+  // Lapa plaza flower beds + downtown park strips
+  for (let i = 0; i < 60; i++) {
+    const x = 24 + pr() * 122, z = -226 + pr() * 20;
+    flowers[(pr() * 3) | 0].push({ x, z, s: 0.9 + pr() * 0.7 });
+  }
+  for (let i = 0; i < 170; i++) {
+    const x = -380 + pr() * 920, z = -460 + pr() * 920;
+    if (nearPolyline(x, z, avoid.roadPts, 9.5)) continue;
+    if (hillHeight(x, z) > 4 || groundHeight(x, z) < 0.2) continue;
+    if (pr() < 0.55) bushes.push({ x, z, s: 0.7 + pr() * 0.6 });
+    else flowers[(pr() * 3) | 0].push({ x, z, s: 0.9 + pr() * 0.6 });
+  }
+  // granite boulders where Urca meets the sea
+  const rocks = [], rocksB = [];
+  for (let i = 0; i < 46; i++) {
+    const x = 640 + pr() * 320, z = -880 + pr() * 320;
+    const g = groundHeight(x, z);
+    if (g < 0.4 || g > 14) continue;
+    if (nearPolyline(x, z, avoid.hillPts, 10)) continue;
+    (pr() < 0.5 ? rocks : rocksB).push({ x, z, s: 0.8 + pr() * 1.4 });
+  }
+
+  mk('bush', bushes, 1.1);
+  mk('bush-large', bushesBig, 1.5, { shadow: true });
+  mk('flower-red', flowers[0], 0.55);
+  mk('flower-yellow', flowers[1], 0.55);
+  mk('flower-purple', flowers[2], 0.55);
+  // granite with a mossy crown — Rio's shoreline boulders
+  mk('rock-a', rocks, 3.2, { shadow: true, collide: true, leaf: 0x4f7d3c, leafDark: 0x3a5f2e, other: 0x8d8779, otherDark: 0x6c675b });
+  mk('rock-b', rocksB, 4.0, { shadow: true, collide: true, leaf: 0x4f7d3c, leafDark: 0x3a5f2e, other: 0x8d8779, otherDark: 0x6c675b });
+
+  return { group, aabbs };
 }

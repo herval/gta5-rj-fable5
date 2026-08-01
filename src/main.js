@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Input } from './core/Input.js';
+import { AssetLibrary } from './core/Assets.js';
 import { AudioEngine } from './audio/AudioEngine.js';
 import { FX } from './fx/FX.js';
 import { City } from './world/City.js';
@@ -58,6 +59,18 @@ const SYSTEMS = [
   ['missions', MissionSystem],
   ['hud', HUD],
 ];
+
+// ---- asset preload (GLB models, PBR textures, HDRI) ---------------------
+const loadingEl = document.querySelector('#start .loading');
+game.assets = new AssetLibrary();
+try {
+  await game.assets.loadAll((p) => {
+    if (loadingEl) loadingEl.textContent = `carregando o Rio… ${Math.round(p * 100)}%`;
+  });
+  game.assets.buildEnv(renderer);
+} catch (err) {
+  console.error('[CARIOCA] asset preload failed, using procedural fallbacks:', err);
+}
 
 const broken = new Set();
 for (const [key, Ctor] of SYSTEMS) {

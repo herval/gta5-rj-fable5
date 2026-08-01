@@ -1,8 +1,10 @@
 # CARIOCA — Cidade Maravilhosa
 
 A GTA-style open-world game set in Rio de Janeiro. Runs entirely in the browser.
-**100% procedural** — every building, vehicle, character, texture, sound effect and the
-baile-funk soundtrack is generated in code. Zero asset files. Three.js r170 (vendored).
+Procedural world + curated CC0 assets: buildings, vehicles, roads, audio and the
+baile-funk soundtrack are generated in code; characters (Quaternius, animated GLB),
+palms/vegetation (Kenney) and PBR surface detail (ambientCG) are real assets vendored
+under `assets/` (credits in `assets/CREDITS.md`). Three.js r170 (vendored).
 
 ![orla](screenshots/orla-golden.jpg)
 ![taxi](screenshots/taxi.jpg)
@@ -42,8 +44,10 @@ with a golden hour worth screenshotting.
   evade timers. Cops shoot at 3★+.
 - **Missions**: 7 missions — street races, deliveries ("a marmita virou!"), taxi fares,
   police survival. Portuguese flavor throughout.
-- **Living city**: ~60 pedestrians (beachgoers, Flamengo/Vasco shirts), 16-car traffic
-  following the road graph, panic reactions, money pickups.
+- **Living city**: ~60 animated pedestrians (skinned GLB characters — beachgoers,
+  Flamengo/Vasco colors), 16-car traffic following the road graph, panic reactions,
+  money pickups. The player is a fully animated character with pistol poses
+  (Idle_Gun / Run_Shoot), death animation, and a backstroke swim.
 - **Audio**: fully synthesized Web Audio — engine notes per vehicle, two-tone sirens with
   doppler, ocean/seagull/cricket ambience by location and hour, and a sample-accurate
   baile-funk sequencer (tamborzão pattern) that intensifies with your wanted level.

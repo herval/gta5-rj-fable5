@@ -11,7 +11,7 @@ import { densify } from './geometry.js';
 import { buildBuildings } from './buildings.js';
 import { buildCristo, buildCableCar, buildStadium, buildArches } from './landmarks.js';
 import { buildLamps, buildKiosks, buildUmbrellas } from './props.js';
-import { buildPalms, buildJungle, buildFavela } from './nature.js';
+import { buildPalms, buildJungle, buildFavela, buildGarden } from './nature.js';
 import { buildOcean } from './ocean.js';
 import { buildMinimap } from './minimap.js';
 import { SpatialHash } from './spatialhash.js';
@@ -30,16 +30,16 @@ export class City {
     this._night = 0;
 
     // ---- terrain & ocean --------------------------------------------------
-    root.add(buildTerrainMesh());
+    root.add(buildTerrainMesh(game.assets));
     this.oceanMesh = buildOcean();
     root.add(this.oceanMesh);
 
     // ---- roads + graph ----------------------------------------------------
     const roads = defineRoads();
     this.roadGraph = buildGraph(roads);
-    const { roadMesh, sidewalkMesh, curbMesh, lampData } = buildRoadMeshes(roads);
+    const { roadMesh, sidewalkMesh, curbMesh, lampData } = buildRoadMeshes(roads, game.assets);
     root.add(roadMesh, sidewalkMesh, curbMesh);
-    const calc = buildCalcadao();
+    const calc = buildCalcadao(game.assets);
     root.add(calc.mesh);
 
     // dense point sets used for scatter avoidance
@@ -94,9 +94,15 @@ export class City {
 
     root.add(buildUmbrellas().group);
 
-    const palms = buildPalms({ roadPts, hillPts });
+    const palms = buildPalms({ roadPts, hillPts }, game.assets);
     root.add(palms.group);
     this._hash.insertAll(palms.aabbs);
+
+    const garden = buildGarden({ roadPts, hillPts }, game.assets);
+    if (garden) {
+      root.add(garden.group);
+      this._hash.insertAll(garden.aabbs);
+    }
 
     root.add(buildJungle({ hillPts }).group);
 

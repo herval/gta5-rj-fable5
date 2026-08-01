@@ -179,3 +179,45 @@ export function densify(points, step) {
   out.push(points[points.length - 1]);
   return out;
 }
+
+// Bake a loaded GLB model (Object3D tree of meshes with flat-color materials)
+// into ONE non-indexed BufferGeometry with material colors written into a
+// vertex color attribute — ready for InstancedMesh + a single
+// MeshStandardMaterial({vertexColors:true}). Node transforms are applied.
+export function bakeModelToGeometry(model, tint) {
+  model.updateMatrixWorld(true);
+  const pos = [], nor = [], uv = [], col = [];
+  const nm = new THREE.Matrix3();
+  const v = new THREE.Vector3();
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry;
+    const p = g.attributes.position, n = g.attributes.normal, u = g.attributes.uv;
+    nm.getNormalMatrix(o.matrixWorld);
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    const groups = g.groups && g.groups.length
+      ? g.groups
+      : [{ start: 0, count: p.count, materialIndex: 0 }];
+    for (const grp of groups) {
+      const m = mats[grp.materialIndex] || mats[0];
+      let r = 1, gg = 1, b = 1;
+      if (m && m.color) { r = m.color.r; gg = m.color.g; b = m.color.b; }
+      if (tint) { r *= tint.r; gg *= tint.g; b *= tint.b; }
+      const end = Math.min(p.count, grp.start + grp.count);
+      for (let i = grp.start; i < end; i++) {
+        v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld);
+        pos.push(v.x, v.y, v.z);
+        v.fromBufferAttribute(n, i).applyMatrix3(nm).normalize();
+        nor.push(v.x, v.y, v.z);
+        uv.push(u ? u.getX(i) : 0, u ? u.getY(i) : 0);
+        col.push(r, gg, b);
+      }
+    }
+  });
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  out.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  out.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return out;
+}

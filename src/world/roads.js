@@ -155,7 +155,7 @@ function offsetPolyline(pts, off) {
   return out;
 }
 
-export function buildRoadMeshes(roads) {
+export function buildRoadMeshes(roads, assets) {
   const roadGeos = [];
   const walkGeos = [];
   const curbGeos = [];
@@ -202,12 +202,27 @@ export function buildRoadMeshes(roads) {
     map: asphalt, roughness: 0.94, metalness: 0,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
+  // real asphalt micro-surface (ambientCG, CC0) riding under the procedural
+  // color map — r170 gives every map its own UV transform, so the PBR detail
+  // tiles ~4.7m while the lane markings keep their 36m ribbon tile
+  if (assets && assets.texture && assets.texture('asphalt-n')) {
+    roadMat.normalMap = assets.tiled('asphalt-n', 3, 7.7);
+    roadMat.normalScale = new THREE.Vector2(0.55, 0.55);
+    roadMat.roughnessMap = assets.tiled('asphalt-r', 3, 7.7);
+    roadMat.roughness = 1.0;
+  }
   const roadMesh = new THREE.Mesh(mergeGeoms(roadGeos), roadMat);
   roadMesh.receiveShadow = true;
   roadMesh.name = 'roads';
 
   const walkTex = makeSidewalkTexture();
   const walkMat = new THREE.MeshStandardMaterial({ map: walkTex, roughness: 0.9, metalness: 0 });
+  if (assets && assets.texture && assets.texture('paving-n')) {
+    walkMat.normalMap = assets.tiled('paving-n', 2, 3.6);
+    walkMat.normalScale = new THREE.Vector2(0.5, 0.5);
+    walkMat.roughnessMap = assets.tiled('paving-r', 2, 3.6);
+    walkMat.roughness = 1.0;
+  }
   const sidewalkMesh = new THREE.Mesh(mergeGeoms(walkGeos), walkMat);
   sidewalkMesh.receiveShadow = true;
   sidewalkMesh.name = 'sidewalks';
@@ -223,13 +238,18 @@ export function buildRoadMeshes(roads) {
 }
 
 // The Copacabana promenade — a 20m wave-mosaic ribbon on the beach side of the avenue.
-export function buildCalcadao() {
+export function buildCalcadao(assets) {
   const pts = [];
   for (let z = -620; z <= 800; z += 20) pts.push({ x: coastalX(z) + 19, z });
   const geo = buildRibbon(pts, 20, groundHeight, 0.18, 32);
   const t = makeCalcadaoTexture();
   // polished portuguese stone — low roughness so the mosaic glints at golden hour
   const mat = new THREE.MeshStandardMaterial({ map: t, roughness: 0.55, metalness: 0 });
+  if (assets && assets.texture && assets.texture('paving-n')) {
+    // gentle real-stone relief under the wave mosaic (own 2.2m tiling)
+    mat.normalMap = assets.tiled('paving-n', 9, 14.5);
+    mat.normalScale = new THREE.Vector2(0.32, 0.32);
+  }
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.name = 'calcadao';

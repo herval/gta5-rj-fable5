@@ -1,7 +1,23 @@
-# CARIOCA — Architecture Contract (v1)
+# CARIOCA — Architecture Contract (v2)
 
-Open-world GTA-style game set in Rio de Janeiro. Three.js r170, ES modules, ZERO external
-assets — every mesh, texture, sound and music line is generated procedurally in code.
+Open-world GTA-style game set in Rio de Janeiro. Three.js r170, ES modules.
+
+v2 amendment: curated external assets (CC0/CC-BY, vendored under `assets/`, credits in
+`assets/CREDITS.md`) are now allowed and preferred for meshes/textures where they beat the
+procedural look. Audio remains 100% procedural. `main.js` preloads everything into
+`game.assets` (an `AssetLibrary`, see `src/core/Assets.js`) BEFORE constructing systems, so
+system constructors may use it synchronously:
+
+```js
+game.assets.model(name)        // → cloned THREE.Group | null (null ⇒ keep procedural fallback)
+game.assets.skinned(name)      // → {root, clips} | null   (SkeletonUtils clone, animated chars)
+game.assets.clips(name)        // → AnimationClip[]
+game.assets.texture(name)      // → shared THREE.Texture | null
+game.assets.tiled(name, rx, ry)// → cloned texture with own repeat
+game.assets.envMap             // PMREM environment for scene.environment
+```
+
+Every system MUST keep working (procedural fallback) if an asset is missing.
 
 **This file is LAW.** Every subsystem is built by a different author. If you deviate from an
 interface here, the game breaks for everyone. Implement your side of every interface exactly.
