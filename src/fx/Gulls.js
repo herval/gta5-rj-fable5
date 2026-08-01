@@ -6,7 +6,7 @@ import * as THREE from 'three';
 // distance), the flock fades out at night when the audio crickets take over.
 // ~14 birds, 2 triangles each, one draw call, no allocations per frame.
 
-const COUNT = 14;
+const COUNT = 24;
 
 // chevron: two swept-back wing triangles meeting at the body
 function gullGeometry() {

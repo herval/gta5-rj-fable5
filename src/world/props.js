@@ -201,8 +201,8 @@ export function buildKiosks() {
 export function buildUmbrellas(assets) {
   const group = new THREE.Group();
   const spots = [];
-  for (let z = -560; z <= 780; z += 14) {
-    if (rand() < 0.55) continue;
+  for (let z = -560; z <= 780; z += 10) {
+    if (rand() < 0.42) continue;
     const shore = shorelineX(z);
     const x = randRange(coastalX(z) + 42, shore - 14);
     spots.push({ x, z: z + randRange(-5, 5) });
@@ -229,8 +229,8 @@ export function buildUmbrellas(assets) {
 
   // cangas — bright towels laid on the sand between the umbrellas
   const towelSpots = [];
-  for (let z = -560; z <= 780; z += 9) {
-    if (rand() < 0.5) continue;
+  for (let z = -560; z <= 780; z += 6) {
+    if (rand() < 0.45) continue;
     const shore = shorelineX(z);
     const x = randRange(coastalX(z) + 40, shore - 10);
     towelSpots.push({ x, z: z + randRange(-4, 4) });
@@ -257,8 +257,8 @@ export function buildUmbrellas(assets) {
     const pr = makePrng(0xB33C4A);
     const scale = 0.85 / (prop.bb.max.y - prop.bb.min.y);
     const chairSpots = [];
-    for (let z = -556; z <= 776; z += 11) {
-      if (pr() < 0.5) continue;
+    for (let z = -556; z <= 776; z += 7) {
+      if (pr() < 0.42) continue;
       const shore = shorelineX(z);
       const x = coastalX(z) + 34 + pr() * Math.max(6, shore - 16 - (coastalX(z) + 34));
       chairSpots.push({ x, z: z + (pr() - 0.5) * 6, ry: Math.PI / 2 + (pr() - 0.5) * 0.5 });

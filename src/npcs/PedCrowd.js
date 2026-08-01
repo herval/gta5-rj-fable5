@@ -5,8 +5,8 @@ import * as THREE from 'three';
 import { makePedGeometries, makeStripeTexture, makeFaceTexture, pickOutfit, copOutfit } from './pedBodies.js';
 import { PedVisualsGLB } from './PedVisualsGLB.js';
 
-export const MAX_PEDS = 72;
-const CIV_TARGET = 58;
+export const MAX_PEDS = 104;
+const CIV_TARGET = 84;
 const SPAWN_MIN = 42, SPAWN_MAX = 118, DESPAWN = 150;
 const SIDEWALK_OFF = 8.0; // road ~14m wide → half 7 + margin
 

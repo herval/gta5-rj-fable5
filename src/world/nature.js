@@ -491,12 +491,25 @@ export function buildGarden(avoid, assets) {
     const x = 24 + pr() * 122, z = -226 + pr() * 20;
     flowers[(pr() * 3) | 0].push({ x, z, s: 0.9 + pr() * 0.7 });
   }
-  for (let i = 0; i < 170; i++) {
+  const tufts = [];
+  for (let i = 0; i < 380; i++) {
     const x = -380 + pr() * 920, z = -460 + pr() * 920;
     if (nearPolyline(x, z, avoid.roadPts, 9.5)) continue;
     if (hillHeight(x, z) > 4 || groundHeight(x, z) < 0.2) continue;
-    if (pr() < 0.55) bushes.push({ x, z, s: 0.7 + pr() * 0.6 });
-    else flowers[(pr() * 3) | 0].push({ x, z, s: 0.9 + pr() * 0.6 });
+    const r = pr();
+    if (r < 0.4) bushes.push({ x, z, s: 0.7 + pr() * 0.6 });
+    else if (r < 0.52) bushesBig.push({ x, z, s: 0.8 + pr() * 0.5 });
+    else if (r < 0.78) flowers[(pr() * 3) | 0].push({ x, z, s: 0.9 + pr() * 0.6 });
+    else tufts.push({ x, z, s: 0.8 + pr() * 0.8 });
+  }
+  // grass tufts soften the hill fringes where lawn meets morro
+  for (let i = 0; i < 260; i++) {
+    const x = -1050 + pr() * 1700, z = -1050 + pr() * 2100;
+    const h = hillHeight(x, z);
+    if (h < 2 || h > 40) continue;
+    if (groundHeight(x, z) < 0.5) continue;
+    if (nearPolyline(x, z, avoid.hillPts, 8)) continue;
+    tufts.push({ x, z, s: 0.9 + pr() * 1.0 });
   }
   // granite boulders where Urca meets the sea
   const rocks = [], rocksB = [];
@@ -510,6 +523,7 @@ export function buildGarden(avoid, assets) {
 
   mk('bush', bushes, 1.1);
   mk('bush-large', bushesBig, 1.5, { shadow: true });
+  mk('grass-tuft', tufts, 0.5);
   mk('flower-red', flowers[0], 0.55);
   mk('flower-yellow', flowers[1], 0.55);
   mk('flower-purple', flowers[2], 0.55);

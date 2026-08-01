@@ -64,6 +64,7 @@ export class FX {
       // thermal columns along the Copacabana shoreline (x ≈ coastal avenue + beach)
       this.gulls = new Gulls(scene, [
         { x: 700, z: 150 }, { x: 690, z: -180 }, { x: 720, z: 420 }, { x: 680, z: -420 },
+        { x: 730, z: 700 }, { x: 660, z: -600 }, { x: 640, z: 950 },
       ]);
     } catch (err) {
       console.error('[FX] Gulls init failed:', err);
@@ -73,7 +74,7 @@ export class FX {
     // ── sun / moon directional light with player-following shadow box ──
     const sun = new THREE.DirectionalLight(0xfff6e4, 2.8);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.mapSize.set(4096, 4096);
     const sc = sun.shadow.camera;
     sc.left = -48; sc.right = 48; sc.top = 48; sc.bottom = -48;
     sc.near = 1; sc.far = 420;

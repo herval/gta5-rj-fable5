@@ -152,13 +152,25 @@ export class City {
       const side = i % 3 === 0 ? 1 : -1;
       vehicles.push({ x: coastalX(z) + side * 4.6, z, heading: side > 0 ? 0 : Math.PI });
     }
-    // a few parked downtown
+    // parked downtown — curbside rows give the grid a lived-in look
     vehicles.push({ x: 245.2, z: 60, heading: 0 });
     vehicles.push({ x: 74.8, z: -60, heading: Math.PI });
     vehicles.push({ x: -85.2, z: 220, heading: Math.PI });
     vehicles.push({ x: 405.2, z: -220, heading: 0 });
     vehicles.push({ x: -234.8, z: 340, heading: 0 });
     vehicles.push({ x: 120, z: -155.2, heading: Math.PI / 2 }); // by the Lapa plaza
+    vehicles.push({ x: 245.2, z: 105, heading: 0 });
+    vehicles.push({ x: 245.2, z: -35, heading: 0 });
+    vehicles.push({ x: 74.8, z: 28, heading: Math.PI });
+    vehicles.push({ x: -85.2, z: -120, heading: Math.PI });
+    vehicles.push({ x: -245.2, z: -60, heading: Math.PI });
+    vehicles.push({ x: 405.2, z: 118, heading: 0 });
+    vehicles.push({ x: 565.2, z: -260, heading: 0 });
+    vehicles.push({ x: -394.8, z: 120, heading: Math.PI });
+    vehicles.push({ x: 42, z: 165.2, heading: -Math.PI / 2 });
+    vehicles.push({ x: -150, z: 474.8, heading: Math.PI / 2 });
+    vehicles.push({ x: 300, z: -324.8, heading: Math.PI / 2 });
+    vehicles.push({ x: -320, z: -165.2, heading: -Math.PI / 2 });
 
     const t = this._favelaTop || { x: -678, z: 599 };
     const missionSpots = [

@@ -2,10 +2,10 @@
 // roadGraph on the right-hand side, braking for obstacles, honking when stuck.
 import { steerToward, speedControl, aheadClearance, stuckRecovery, laneTarget, wrapAngle } from './driving.js';
 
-const TARGET = 16;
+const TARGET = 24;
 const DESPAWN = 400;
-const TYPES = ['sedan', 'sedan', 'hatch', 'hatch', 'taxi', 'taxi', 'kombi', 'bus'];
-const BASE_SPEED = { sedan: 11, hatch: 10.5, taxi: 12, kombi: 8.5, bus: 7.5 };
+const TYPES = ['sedan', 'sedan', 'sedan', 'hatch', 'hatch', 'taxi', 'taxi', 'kombi', 'kombi', 'bus', 'moto'];
+const BASE_SPEED = { sedan: 11, hatch: 10.5, taxi: 12, kombi: 8.5, bus: 7.5, moto: 13 };
 
 const _t = { x: 0, z: 0 };
 

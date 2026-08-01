@@ -86,6 +86,7 @@ export class AssetLibrary {
     for (const [name, [url, isColor]] of Object.entries(TEXTURES)) {
       jobs.push(texLoader.loadAsync(url).then((t) => {
         t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.anisotropy = 16;
         if (isColor) t.colorSpace = THREE.SRGBColorSpace;
         this.textures.set(name, t);
       }).catch((e) => console.error(`[assets] texture ${name}:`, e)).finally(step));

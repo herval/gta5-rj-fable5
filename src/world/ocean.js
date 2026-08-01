@@ -97,14 +97,31 @@ export function buildOcean() {
         vec3 sunCol = mix(vec3(1.0, 0.82, 0.55), vec3(0.65, 0.75, 1.0), uNight);
         col += sunCol * spec * (1.4 - uNight * 0.7);
 
+        // cheap animated hash noise — gives every foam band a lacy, granular edge
+        float fn = fract(sin(dot(floor(vWorld.xz * vec2(1.4, 2.2)) + floor(t * 2.0) * 0.37,
+                                 vec2(127.1, 311.7))) * 43758.5453);
+        float fn2 = fract(sin(dot(floor(vWorld.xz * vec2(4.5, 6.0)),
+                                  vec2(269.5, 183.3)) + t * 1.3) * 921.271);
+
         // breathing foam line washing the sand
         float foam = smoothstep(24.0, 3.0, d)
                    * (0.45 + 0.55 * sin(uTime * 1.5 - d * 0.42 + vWorld.z * 0.02));
         foam = clamp(foam, 0.0, 1.0) * smoothstep(-2.0, 1.5, d);
-        col = mix(col, vec3(0.94, 0.97, 0.95), foam * 0.8);
+        foam *= 0.75 + 0.5 * fn;
+
+        // breaking wave: a crest line that rolls in from ~45m, whitens as it
+        // shoals, and dissolves into the wash zone
+        float roll = fract(t * 0.055 - d * 0.011 + 0.15 * sin(vWorld.z * 0.012));
+        float crest = smoothstep(0.82, 0.93, roll) * (1.0 - smoothstep(0.93, 1.0, roll));
+        float breaker = crest * smoothstep(48.0, 26.0, d) * smoothstep(2.0, 9.0, d);
+        breaker *= 0.55 + 0.6 * fn2;
+
+        float allFoam = clamp(foam * 0.8 + breaker * 0.9, 0.0, 0.95);
+        col = mix(col, vec3(0.94, 0.97, 0.95), allFoam);
 
         // whitecap sparkle on swell crests further out
-        float cap = smoothstep(0.86, 1.0, wave) * smoothstep(30.0, 80.0, d) * 0.18;
+        float cap = smoothstep(0.82, 1.0, wave) * smoothstep(30.0, 80.0, d) * 0.22
+                  * (0.6 + 0.8 * fn2);
         col += vec3(cap);
 
         col *= (1.0 - uNight * 0.62);

@@ -9,7 +9,7 @@ function canvas(w, h) {
 function tex(c) {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = 16; // driver clamps to hardware max — crisp at grazing angles
   return t;
 }
 
@@ -35,7 +35,7 @@ export function makeGroundDetailTexture() {
 // asphalt with worn white dashed center line running along V, tire-polished
 // wheel tracks in each travel lane, tar patches and meandering cracks
 export function makeAsphaltTexture() {
-  const W = 256, H = 512;
+  const W = 512, H = 1024; // 36px/m over the 14×36m ribbon tile — crisp markings
   const c = canvas(W, H), g = c.getContext('2d');
   g.fillStyle = '#3a3a3e'; g.fillRect(0, 0, W, H);
   // macro tone patches — repaved sections, oil sheen
@@ -43,10 +43,10 @@ export function makeAsphaltTexture() {
     g.fillStyle = Math.random() < 0.5
       ? `rgba(20,20,25,${0.05 + Math.random() * 0.08})`
       : `rgba(112,112,118,${0.04 + Math.random() * 0.05})`;
-    g.fillRect(Math.random() * W - 20, Math.random() * H - 30, 40 + Math.random() * 90, 50 + Math.random() * 130);
+    g.fillRect(Math.random() * W - 40, Math.random() * H - 60, 80 + Math.random() * 180, 100 + Math.random() * 260);
   }
   // grain
-  for (let i = 0; i < 3200; i++) {
+  for (let i = 0; i < 9000; i++) {
     const v = 46 + Math.floor(Math.random() * 26);
     g.fillStyle = `rgba(${v},${v},${v + 4},0.55)`;
     g.fillRect(Math.random() * W, Math.random() * H, 2, 2);
@@ -56,19 +56,19 @@ export function makeAsphaltTexture() {
     for (const off of [-0.062, 0.062]) {
       const x = (lane + off) * W;
       for (let k = 0; k < 3; k++) { // soft edges via stacked translucent bands
-        const w = 8 + k * 6;
+        const w = 16 + k * 12;
         g.fillStyle = `rgba(18,18,22,${0.10 - k * 0.03})`;
         g.fillRect(x - w / 2, 0, w, H);
       }
     }
   }
   // cracks
-  g.strokeStyle = 'rgba(22,22,26,0.5)'; g.lineWidth = 1.4;
+  g.strokeStyle = 'rgba(22,22,26,0.5)'; g.lineWidth = 2.6;
   for (let i = 0; i < 7; i++) {
     let x = Math.random() * W, y = Math.random() * H;
     g.beginPath(); g.moveTo(x, y);
     for (let s = 0; s < 6; s++) {
-      x += (Math.random() - 0.5) * 26; y += 10 + Math.random() * 22;
+      x += (Math.random() - 0.5) * 52; y += 20 + Math.random() * 44;
       g.lineTo(x, y);
     }
     g.stroke();
@@ -76,19 +76,19 @@ export function makeAsphaltTexture() {
   // tar patch repairs
   for (let i = 0; i < 5; i++) {
     const px = Math.random() * W, py = Math.random() * H;
-    const pw = 20 + Math.random() * 40, ph = 16 + Math.random() * 30;
+    const pw = 40 + Math.random() * 80, ph = 32 + Math.random() * 60;
     g.fillStyle = 'rgba(28,28,33,0.55)'; g.fillRect(px, py, pw, ph);
-    g.strokeStyle = 'rgba(15,15,18,0.6)'; g.lineWidth = 2; g.strokeRect(px, py, pw, ph);
+    g.strokeStyle = 'rgba(15,15,18,0.6)'; g.lineWidth = 4; g.strokeRect(px, py, pw, ph);
   }
   // edge lines
   g.fillStyle = 'rgba(225,225,215,0.5)';
-  g.fillRect(10, 0, 4, H); g.fillRect(W - 14, 0, 4, H);
+  g.fillRect(20, 0, 8, H); g.fillRect(W - 28, 0, 8, H);
   // center dashes, then wear them down with asphalt-colored nicks
   g.fillStyle = 'rgba(240,240,225,0.85)';
-  for (let y = 16; y < H; y += 128) g.fillRect(W / 2 - 6, y, 12, 60);
+  for (let y = 32; y < H; y += 256) g.fillRect(W / 2 - 12, y, 24, 120);
   g.fillStyle = 'rgba(58,58,62,0.75)';
-  for (let i = 0; i < 220; i++) {
-    g.fillRect(W / 2 - 8 + Math.random() * 16, Math.random() * H, 3, 3);
+  for (let i = 0; i < 440; i++) {
+    g.fillRect(W / 2 - 16 + Math.random() * 32, Math.random() * H, 6, 6);
   }
   const t = tex(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -139,7 +139,7 @@ export function makeSidewalkTexture() {
 // THE Copacabana calçadão — Burle Marx black & white portuguese-stone waves.
 // Pattern tiles along V (the promenade length). Cream stone + charcoal waves.
 export function makeCalcadaoTexture() {
-  const W = 512, H = 1024;
+  const W = 1024, H = 2048; // ~50px/m across the 20m promenade — crisp mosaic
   const c = canvas(W, H), g = c.getContext('2d');
   g.fillStyle = '#efe9dc'; g.fillRect(0, 0, W, H);
 
@@ -162,13 +162,15 @@ export function makeCalcadaoTexture() {
     g.closePath(); g.fill();
   }
 
-  // portuguese-stone cobble grain: stipple both colors (single buffer read)
+  // portuguese-stone cobble grain: stipple both colors (single buffer read).
+  // Dark-band stipple stays close to the band tone — high contrast used to
+  // shimmer like glitter through the mipmaps at distance.
   const img = g.getImageData(0, 0, W, H).data;
-  for (let i = 0; i < 17000; i++) {
+  for (let i = 0; i < 68000; i++) {
     const x = (Math.random() * W) | 0, y = (Math.random() * H) | 0;
     const dark = img[(y * W + x) * 4] < 100;
     g.fillStyle = dark
-      ? `rgba(${52 + Math.random() * 34 | 0},${52 + Math.random() * 34 | 0},${58 + Math.random() * 34 | 0},0.7)`
+      ? `rgba(${44 + Math.random() * 22 | 0},${44 + Math.random() * 22 | 0},${50 + Math.random() * 22 | 0},0.7)`
       : `rgba(${208 + Math.random() * 46 | 0},${202 + Math.random() * 40 | 0},${186 + Math.random() * 34 | 0},0.7)`;
     g.fillRect(x, y, 2, 2);
   }
