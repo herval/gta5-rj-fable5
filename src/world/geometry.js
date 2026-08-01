@@ -193,6 +193,7 @@ export function bakeModelToGeometry(model, tint) {
     if (!o.isMesh) return;
     const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry;
     const p = g.attributes.position, n = g.attributes.normal, u = g.attributes.uv;
+    const vc = g.attributes.color; // Google-Blocks-style models carry COLOR_0
     nm.getNormalMatrix(o.matrixWorld);
     const mats = Array.isArray(o.material) ? o.material : [o.material];
     const groups = g.groups && g.groups.length
@@ -210,7 +211,8 @@ export function bakeModelToGeometry(model, tint) {
         v.fromBufferAttribute(n, i).applyMatrix3(nm).normalize();
         nor.push(v.x, v.y, v.z);
         uv.push(u ? u.getX(i) : 0, u ? u.getY(i) : 0);
-        col.push(r, gg, b);
+        if (vc) col.push(r * vc.getX(i), gg * vc.getY(i), b * vc.getZ(i));
+        else col.push(r, gg, b);
       }
     }
   });

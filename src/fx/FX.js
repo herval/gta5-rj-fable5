@@ -5,6 +5,7 @@ import { ParticleSystem } from './Particles.js';
 import { PostFX } from './PostFX.js';
 import { EnvLight } from './EnvLight.js';
 import { ContactShadows } from './ContactShadows.js';
+import { Gulls } from './Gulls.js';
 
 // ─── FX — light, sky and spectacle ──────────────────────────────────────────
 // Owns: the day/night cycle (advances game.state.timeOfDay, 24h ≈ 10 real
@@ -57,6 +58,16 @@ export class FX {
     } catch (err) {
       console.error('[FX] ContactShadows init failed:', err);
       this.contactShadows = null;
+    }
+    this.gulls = null;
+    try {
+      // thermal columns along the Copacabana shoreline (x ≈ coastal avenue + beach)
+      this.gulls = new Gulls(scene, [
+        { x: 700, z: 150 }, { x: 690, z: -180 }, { x: 720, z: 420 }, { x: 680, z: -420 },
+      ]);
+    } catch (err) {
+      console.error('[FX] Gulls init failed:', err);
+      this.gulls = null;
     }
 
     // ── sun / moon directional light with player-following shadow box ──
@@ -300,6 +311,9 @@ export class FX {
 
     // 5b. PMREM environment map — re-baked from the same palette at ≤0.5 Hz
     if (this.envLight) this.envLight.update(dt, this._sunDir, this._moonDir, sunVis, night, out.scatter);
+
+    // 5c. seagulls wheel over the beach by day
+    if (this.gulls) this.gulls.update(dt, elapsed, night);
 
     // 6. city hooks (city is constructed after FX — guard)
     const city = g.city;

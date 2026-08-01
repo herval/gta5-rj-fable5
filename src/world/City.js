@@ -10,7 +10,7 @@ import {
 import { densify } from './geometry.js';
 import { buildBuildings } from './buildings.js';
 import { buildCristo, buildCableCar, buildStadium, buildArches } from './landmarks.js';
-import { buildLamps, buildKiosks, buildUmbrellas } from './props.js';
+import { buildLamps, buildKiosks, buildUmbrellas, buildTrafficLights } from './props.js';
 import { buildPalms, buildJungle, buildFavela, buildGarden } from './nature.js';
 import { buildOcean } from './ocean.js';
 import { buildMinimap } from './minimap.js';
@@ -82,17 +82,23 @@ export class City {
     this._hash.insertAll(arches.aabbs);
 
     // ---- props & nature ---------------------------------------------------
-    const lamps = buildLamps(lampData);
+    const lamps = buildLamps(lampData, game.assets);
     root.add(lamps.group);
     this._hash.insertAll(lamps.aabbs);
     this._nightFns.push(lamps.setNight);
+
+    const trafficLights = buildTrafficLights(game.assets);
+    if (trafficLights) {
+      root.add(trafficLights.group);
+      this._hash.insertAll(trafficLights.aabbs);
+    }
 
     const kiosks = buildKiosks();
     root.add(kiosks.group);
     this._hash.insertAll(kiosks.aabbs);
     this._nightFns.push(kiosks.setNight);
 
-    root.add(buildUmbrellas().group);
+    root.add(buildUmbrellas(game.assets).group);
 
     const palms = buildPalms({ roadPts, hillPts }, game.assets);
     root.add(palms.group);

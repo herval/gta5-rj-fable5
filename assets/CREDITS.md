@@ -10,6 +10,9 @@ attribution; we credit them anyway. CC-BY assets require this file.
 | `models/characters/man-*.glb` | [Quaternius Animated Men Pack](https://poly.pizza/bundle/Animated-Men-Pack-DAC9SDgMQT) | Quaternius | CC0 |
 | `models/characters/woman-*.glb` | [Quaternius](https://quaternius.com) via poly.pizza | Quaternius | CC0 |
 | `models/nature/*.glb` | [Kenney Nature Kit](https://kenney.nl/assets/nature-kit) | Kenney | CC0 |
+| `models/props/street-light.glb` | [Kenney City Kit Roads](https://kenney.nl/assets/city-kit-roads) | Kenney | CC0 |
+| `models/props/traffic-light.glb` | [poly.pizza/m/lg9AKWejnF](https://poly.pizza/m/lg9AKWejnF) | Quaternius | CC0 |
+| `models/props/beach-chair.glb` | [poly.pizza/m/9TN4PyhWvz1](https://poly.pizza/m/9TN4PyhWvz1) | Poly by Google | CC-BY 3.0 |
 
 ## Textures
 

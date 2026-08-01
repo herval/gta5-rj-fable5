@@ -32,6 +32,10 @@ const MODELS = {
   'rock-a': 'assets/models/nature/rock_largeA.glb',
   'rock-b': 'assets/models/nature/rock_largeB.glb',
   'stone-a': 'assets/models/nature/stone_largeA.glb',
+  // street & beach props
+  'street-light': 'assets/models/props/street-light.glb',
+  'traffic-light': 'assets/models/props/traffic-light.glb',
+  'beach-chair': 'assets/models/props/beach-chair.glb',
 };
 
 // [path, isColor] — color maps get SRGB, data maps stay linear.

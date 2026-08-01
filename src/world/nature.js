@@ -479,11 +479,12 @@ export function buildGarden(avoid, assets) {
     group.add(im);
   };
 
-  // calçadão planter rows — bushes between the palm pairs
+  // calçadão planter row — bushes between the palm pairs (the seaward strip
+  // belongs to beach chairs now, not shrubs)
   const bushes = [], bushesBig = [], flowers = [[], [], []];
   for (let z = -590; z <= 770; z += 26) {
     if (pr() < 0.7) bushes.push({ x: coastalX(z) + 10.5 + (pr() - 0.5) * 2, z: z + 13, s: 0.8 + pr() * 0.5 });
-    if (pr() < 0.35) bushesBig.push({ x: coastalX(z) + 28 + (pr() - 0.5) * 3, z: z + (pr() - 0.5) * 8, s: 0.9 + pr() * 0.6 });
+    if (pr() < 0.35) bushesBig.push({ x: coastalX(z) + 12 + (pr() - 0.5) * 2, z: z + 20 + (pr() - 0.5) * 6, s: 0.9 + pr() * 0.5 });
   }
   // Lapa plaza flower beds + downtown park strips
   for (let i = 0; i < 60; i++) {
